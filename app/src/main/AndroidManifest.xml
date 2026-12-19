@@ -52,6 +52,13 @@
         </activity>
 
         <activity
+            android:name=".MoreTargetsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.leaf.hyperdragshare.codex.picker"
+            android:theme="@style/Theme.DragShare.BigBangOverlay" />
+
+        <activity
             android:name=".TextSegmentationActivity"
             android:excludeFromRecents="true"
             android:exported="true"

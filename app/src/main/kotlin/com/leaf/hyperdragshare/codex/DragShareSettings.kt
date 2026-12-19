@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.content.edit
 import java.util.Collections
 import java.util.LinkedHashSet
 
@@ -40,6 +41,16 @@ internal class DragShareSettings(
     previewDistanceDp: Int = DEFAULT_PREVIEW_DISTANCE_DP,
     val accessibilitySkipEditableControls: Boolean = true,
     val pauseUntilMillis: Long = 0L,
+    val recentImage: String = "",
+    val recentText: String = "",
+    val aliases: String = "",
+    val pinnedImage: String = "",
+    val pinnedText: String = "",
+    val imageOrder: String = "",
+    val textOrder: String = "",
+    val showRecent: Boolean = true,
+    val suggestions: Boolean = true,
+    val compactMenu: Boolean = true,
     val hapticFeedback: Boolean = true,
     val appRules: String = "",
 ) {
@@ -50,6 +61,16 @@ internal class DragShareSettings(
     val previewDistanceDp = previewDistanceDp.coerceIn(MIN_PREVIEW_DISTANCE_DP, MAX_PREVIEW_DISTANCE_DP)
 
     val rules = AppRule.decode(appRules)
+
+    val customTargets by lazy { MenuAlias.decode(aliases) }
+
+    fun orderFor(image: Boolean): List<String> =
+        parseKeys(if (image) imageOrder else textOrder).ifEmpty { targetOrder }
+
+    fun pinnedFor(image: Boolean) = parseKeys(if (image) pinnedImage else pinnedText)
+        .distinct().take(QuickMenu.SLOTS)
+
+    fun recentFor(image: Boolean) = parseKeys(if (image) recentImage else recentText)
 
     fun isPaused(now: Long = System.currentTimeMillis()): Boolean =
         isPauseActive(pauseUntilMillis, now)
@@ -719,6 +740,15 @@ internal class DragShareSettings(
             .putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
             .putBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, accessibilitySkipEditableControls)
             .putLong(KEY_PAUSE_UNTIL_MILLIS, pauseUntilMillis)
+            .putString(KEY_ALIASES, aliases)
+            .putString(KEY_PINNED_IMAGE, pinnedImage)
+            .putString(KEY_PINNED_TEXT, pinnedText)
+            .putString(KEY_IMAGE_ORDER, imageOrder)
+            .putString(KEY_TEXT_ORDER, textOrder)
+            .putBoolean(KEY_SHOW_RECENT, showRecent)
+            .also { if (!showRecent || !compactMenu) it.remove(KEY_RECENT_TEXT).remove(KEY_RECENT_IMAGE) }
+            .putBoolean(KEY_SUGGESTIONS, suggestions)
+            .putBoolean(KEY_COMPACT_MENU, compactMenu)
             .putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
             .putString(KEY_APP_RULES, appRules)
             .apply()
@@ -783,6 +813,16 @@ internal class DragShareSettings(
         result.putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
         result.putBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, accessibilitySkipEditableControls)
         result.putLong(KEY_PAUSE_UNTIL_MILLIS, pauseUntilMillis)
+        result.putString(KEY_RECENT_IMAGE, recentImage)
+        result.putString(KEY_RECENT_TEXT, recentText)
+        result.putString(KEY_ALIASES, aliases)
+        result.putString(KEY_PINNED_IMAGE, pinnedImage)
+        result.putString(KEY_PINNED_TEXT, pinnedText)
+        result.putString(KEY_IMAGE_ORDER, imageOrder)
+        result.putString(KEY_TEXT_ORDER, textOrder)
+        result.putBoolean(KEY_SHOW_RECENT, showRecent)
+        result.putBoolean(KEY_SUGGESTIONS, suggestions)
+        result.putBoolean(KEY_COMPACT_MENU, compactMenu)
         result.putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
         result.putString(KEY_APP_RULES, appRules)
         return result
@@ -833,10 +873,25 @@ internal class DragShareSettings(
         const val MAX_PREVIEW_DISTANCE_DP = 64
         const val PAUSE_DURATION_MILLIS = 15 * 60_000L
 
+        const val METHOD_RECENT = "remember_share_target"
+
+        @Synchronized
+        fun rememberTarget(context: Context, key: String?, image: Boolean) {
+            if (key == null || key.length > 512 || key.contains('\n') ||
+                android.content.ComponentName.unflattenFromString(key) == null
+            ) return
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_SHOW_RECENT, true) || !prefs.getBoolean(KEY_COMPACT_MENU, true)) return
+            val field = if (image) KEY_RECENT_IMAGE else KEY_RECENT_TEXT
+            val before = parseKeys(prefs.getString(field, ""))
+            prefs.edit { putString(field, joinKeys((listOf(key) + before).distinct().take(QuickMenu.SLOTS))) }
+        }
+
         fun setPause(context: Context, pause: Boolean) {
             val until = if (pause) System.currentTimeMillis() + PAUSE_DURATION_MILLIS else 0L
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                .putLong(KEY_PAUSE_UNTIL_MILLIS, until).apply()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putLong(KEY_PAUSE_UNTIL_MILLIS, until)
+            }
             context.contentResolver.notifyChange(settingsUri(), null)
         }
 
@@ -1001,6 +1056,16 @@ internal class DragShareSettings(
         private const val KEY_PREVIEW_DISTANCE_DP = "preview_distance_dp"
         private const val KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS = "accessibility_skip_editable_controls"
         private const val KEY_PAUSE_UNTIL_MILLIS = "pause_until_millis"
+        private const val KEY_RECENT_IMAGE = "recent_image"
+        private const val KEY_RECENT_TEXT = "recent_text"
+        private const val KEY_ALIASES = "aliases"
+        private const val KEY_PINNED_IMAGE = "pinned_image"
+        private const val KEY_PINNED_TEXT = "pinned_text"
+        private const val KEY_IMAGE_ORDER = "image_order"
+        private const val KEY_TEXT_ORDER = "text_order"
+        private const val KEY_SHOW_RECENT = "show_recent"
+        private const val KEY_SUGGESTIONS = "suggestions"
+        private const val KEY_COMPACT_MENU = "compact_menu"
         private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
         private const val KEY_APP_RULES = "app_rules"
         private const val KEY_SHARED_COPY_LOCATION = "shared_copy_location"
@@ -1126,6 +1191,16 @@ internal class DragShareSettings(
                 preferences.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
                 preferences.getBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, true),
                 preferences.getLong(KEY_PAUSE_UNTIL_MILLIS, 0L),
+                preferences.getString(KEY_RECENT_IMAGE, "").orEmpty(),
+                preferences.getString(KEY_RECENT_TEXT, "").orEmpty(),
+                preferences.getString(KEY_ALIASES, "").orEmpty(),
+                preferences.getString(KEY_PINNED_IMAGE, "").orEmpty(),
+                preferences.getString(KEY_PINNED_TEXT, "").orEmpty(),
+                preferences.getString(KEY_IMAGE_ORDER, "").orEmpty(),
+                preferences.getString(KEY_TEXT_ORDER, "").orEmpty(),
+                preferences.getBoolean(KEY_SHOW_RECENT, true),
+                preferences.getBoolean(KEY_SUGGESTIONS, true),
+                preferences.getBoolean(KEY_COMPACT_MENU, true),
                 preferences.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 preferences.getString(KEY_APP_RULES, "").orEmpty(),
             )
@@ -1251,6 +1326,16 @@ internal class DragShareSettings(
                 bundle.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
                 bundle.getBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, true),
                 bundle.getLong(KEY_PAUSE_UNTIL_MILLIS, 0L),
+                bundle.getString(KEY_RECENT_IMAGE, "").orEmpty(),
+                bundle.getString(KEY_RECENT_TEXT, "").orEmpty(),
+                bundle.getString(KEY_ALIASES, "").orEmpty(),
+                bundle.getString(KEY_PINNED_IMAGE, "").orEmpty(),
+                bundle.getString(KEY_PINNED_TEXT, "").orEmpty(),
+                bundle.getString(KEY_IMAGE_ORDER, "").orEmpty(),
+                bundle.getString(KEY_TEXT_ORDER, "").orEmpty(),
+                bundle.getBoolean(KEY_SHOW_RECENT, true),
+                bundle.getBoolean(KEY_SUGGESTIONS, true),
+                bundle.getBoolean(KEY_COMPACT_MENU, true),
                 bundle.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 bundle.getString(KEY_APP_RULES, "").orEmpty(),
             )

@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1066,6 +1067,28 @@ private fun SettingsPage(
             }
             item(key = "menu-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    SwitchPreference(
+                        title = "精简分享菜单",
+                        summary = "先显示 6 个应用入口，松手放到“更多”可搜索全部可见入口",
+                        checked = settings.compactMenu,
+                        onCheckedChange = { persist(copySettings(settings, compactMenu = it)) },
+                    )
+                    if (settings.compactMenu) {
+                        SwitchPreference(
+                            title = "优先最近使用",
+                            summary = "最多补入 2 个最近使用的入口，关闭后清空记录",
+                            checked = settings.showRecent,
+                            onCheckedChange = { persist(copySettings(settings, showRecent = it)) },
+                        )
+                    }
+                    if (settings.textSharingEnabled) {
+                        SwitchPreference(
+                            title = "推荐文字操作",
+                            summary = "在本机识别链接、地址、日程等，放到对应按钮才执行",
+                            checked = settings.suggestions,
+                            onCheckedChange = { persist(copySettings(settings, suggestions = it)) },
+                        )
+                    }
                     ArrowPreference(
                         title = "菜单可见性",
                         summary = "按应用分别控制每个分享入口",
@@ -1073,7 +1096,7 @@ private fun SettingsPage(
                     )
                     ArrowPreference(
                         title = "菜单排序",
-                        summary = "拖动应用条目调整显示顺序",
+                        summary = "文字和图片分别排序，点击入口可固定或修改名称与图标",
                         onClick = onOpenOrder,
                     )
                 }
@@ -1085,7 +1108,7 @@ private fun SettingsPage(
             item(key = "threshold-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                     SliderPreference(
-                        title = "边缘触发距离",
+                        title = "边缘滚动距离",
                         summary = "手指靠近屏幕左右边缘时开始滚动",
                         value = edgeTriggerDp,
                         valueText = "${edgeTriggerDp.roundToInt()} dp",
@@ -1910,6 +1933,8 @@ private fun OrderPage(
     onBack: () -> Unit,
     persist: (DragShareSettings) -> Unit,
 ) {
+    var image by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ShareTarget?>(null) }
     val items = remember { mutableStateListOf<ShareTarget>() }
     var loading by remember { mutableStateOf(true) }
     var iconBitmaps by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
@@ -1926,27 +1951,29 @@ private fun OrderPage(
             }
         },
         onDragFinished = {
+            val prefs = currentSettings.value
+            val ordered = items.mapNotNull { it.key() }
+            val order = ordered.joinToString("\n")
+            val pinned = prefs.pinnedFor(image)
+            val pins = (ordered.filter { it in pinned } + pinned.filter { it !in ordered }).joinToString("\n")
             currentPersist.value(
-                copySettings(
-                    currentSettings.value,
-                    targetOrder = items.mapNotNull { it.key() },
-                ),
+                if (image) copySettings(prefs, imageOrder = order, pinnedImage = pins)
+                else copySettings(prefs, textOrder = order, pinnedText = pins),
             )
         },
     )
     val scrollBehavior = MiuixScrollBehavior()
 
-    LaunchedEffect(context, settings.hiddenTargetKeys) {
+    LaunchedEffect(context, settings.hiddenTargetKeys, image) {
         loading = true
         val loadedSettings = settings
         val (queried, loadedIcons) = withContext(Dispatchers.IO) {
-            val targets = querySettingsTargets(context)
-                .filterNot { it.isBuiltIn() }
+            val targets = ShareTargetRepository.query(context, if (image) "image/png" else "text/plain")
                 .filter { loadedSettings.isTargetVisible(it.key()) }
             targets to loadSettingsIcons(context, targets)
         }
         items.clear()
-        items.addAll(ShareTargetRepository.orderForSettings(queried, loadedSettings))
+        items.addAll(ShareTargetRepository.orderForSettings(queried, loadedSettings, image))
         iconBitmaps = loadedIcons
         loading = false
     }
@@ -1973,7 +2000,15 @@ private fun OrderPage(
                 contentPadding = paddingValues,
             ) {
                 item(key = "order-title") {
-                    SmallTitle(text = "分享应用顺序")
+                    Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        OverlayDropdownPreference(
+                            title = "分享内容",
+                            summary = "长按拖动调整顺序，点击可固定或改名",
+                            items = listOf("文字", "图片"),
+                            selectedIndex = if (image) 1 else 0,
+                            onSelectedIndexChange = { index -> image = index == 1 },
+                        )
+                    }
                 }
                 if (items.isEmpty()) {
                     item(key = "order-empty") {
@@ -1998,14 +2033,21 @@ private fun OrderPage(
                                 cornerRadius = if (isDragging) 16.dp else 12.dp,
                                 holdDownState = isDragging,
                             ) {
+                                val shown = remember(target, settings.aliases) {
+                                    QuickMenu.decorate(context, target, settings)
+                                }
+                                val pinned = target.key() in settings.pinnedFor(image)
                                 BasicComponent(
-                                    title = target.label?.toString() ?: target.key(),
-                                    summary = target.packageName(),
+                                    title = shown.label?.toString() ?: target.key(),
+                                    summary = (if (pinned) "已固定 · " else "") + target.packageName(),
+                                    onClick = { editing = target },
                                     insideMargin = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                                     startAction = {
                                         TargetIcon(
-                                            target = target,
-                                            normalizedBitmap = iconBitmaps[target.packageName()],
+                                            target = shown,
+                                            normalizedBitmap = if (shown.icon === target.icon) {
+                                                iconBitmaps[target.packageName()]
+                                            } else null,
                                         )
                                     },
                                     endActions = {
@@ -2023,7 +2065,82 @@ private fun OrderPage(
                 }
             }
         }
+        editing?.let { target ->
+            TargetEditor(target, image, settings, items.mapNotNull { it.key() }.toSet(), { editing = null }, persist)
+        }
     }
+}
+
+@Composable
+private fun TargetEditor(
+    target: ShareTarget,
+    image: Boolean,
+    settings: DragShareSettings,
+    visibleKeys: Set<String>,
+    onClose: () -> Unit,
+    persist: (DragShareSettings) -> Unit,
+) {
+    val key = target.key() ?: return
+    val context = LocalView.current.context
+    val alias = settings.customTargets[key]
+    var name by remember(key) { mutableStateOf(alias?.name.orEmpty()) }
+    var glyph by remember(key) { mutableStateOf(alias?.glyph.orEmpty()) }
+    val pinned = settings.pinnedFor(image).filter { it in visibleKeys }
+    var pin by remember(key) { mutableStateOf(key in pinned) }
+    OverlayDialog(
+        show = true,
+        title = target.label?.toString().orEmpty(),
+        summary = "名称与图标用于两种菜单，留空恢复原样。",
+        onDismissRequest = onClose,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SwitchPreference(
+                title = if (image) "固定在图片菜单" else "固定在文字菜单",
+                summary = "最多固定 6 个入口",
+                checked = pin,
+                onCheckedChange = {
+                    if (it && key !in pinned && pinned.size >= QuickMenu.SLOTS) {
+                        Toast.makeText(context, "请先取消其他入口的固定", Toast.LENGTH_SHORT).show()
+                    } else pin = it
+                },
+            )
+            AliasField("自定义名称（最多 14 个字）", name) { name = it }
+            AliasField("图标（一个字、字母或符号）", glyph) { glyph = it }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(text = "取消", onClick = onClose, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "保存",
+                    onClick = {
+                        val keys = (if (pin) (pinned + key).distinct() else pinned - key).joinToString("\n")
+                        persist(copySettings(
+                            settings,
+                            pinnedText = if (image) settings.pinnedText else keys,
+                            pinnedImage = if (image) keys else settings.pinnedImage,
+                            aliases = MenuAlias.encode(settings.customTargets + (key to MenuAlias(name, glyph))),
+                        ))
+                        onClose()
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AliasField(title: String, value: String, onChange: (String) -> Unit) {
+    Text(title, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    val tint = MiuixTheme.colorScheme.onSurface
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = { if (it.length <= 48) onChange(it) },
+        singleLine = true,
+        textStyle = androidx.compose.ui.text.TextStyle(color = tint, fontSize = 16.sp),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(tint),
+        modifier = Modifier.fillMaxWidth().background(tint.copy(alpha = 0.07f),
+            androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(12.dp),
+    )
 }
 
 @Composable
@@ -2209,7 +2326,7 @@ private fun targetSummary(target: ShareTarget): String {
 }
 
 @Composable
-private fun TargetIcon(
+internal fun TargetIcon(
     target: ShareTarget,
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
@@ -2298,6 +2415,16 @@ private fun copySettings(
     previewDistanceDp: Int = current.previewDistanceDp,
     accessibilitySkipEditableControls: Boolean = current.accessibilitySkipEditableControls,
     pauseUntilMillis: Long = current.pauseUntilMillis,
+    recentImage: String = current.recentImage,
+    recentText: String = current.recentText,
+    aliases: String = current.aliases,
+    pinnedImage: String = current.pinnedImage,
+    pinnedText: String = current.pinnedText,
+    imageOrder: String = current.imageOrder,
+    textOrder: String = current.textOrder,
+    showRecent: Boolean = current.showRecent,
+    suggestions: Boolean = current.suggestions,
+    compactMenu: Boolean = current.compactMenu,
     hapticFeedback: Boolean = current.hapticFeedback,
     appRules: String = current.appRules,
 ): DragShareSettings = DragShareSettings(
@@ -2331,6 +2458,16 @@ private fun copySettings(
     previewDistanceDp,
     accessibilitySkipEditableControls,
     pauseUntilMillis,
+    recentImage,
+    recentText,
+    aliases,
+    pinnedImage,
+    pinnedText,
+    imageOrder,
+    textOrder,
+    showRecent,
+    suggestions,
+    compactMenu,
     hapticFeedback,
     appRules,
 )

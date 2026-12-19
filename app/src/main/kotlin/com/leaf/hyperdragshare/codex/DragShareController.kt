@@ -515,9 +515,10 @@ internal class DragShareController(
         trigger = rule.trigger(settings.previewTrigger)
         waiting.ready = true
         if (trigger == DragShareSettings.PREVIEW_EDGE) refreshDisplayGeometry()
-        if (trigger == DragShareSettings.PREVIEW_IMMEDIATE || waiting.moved) {
+        val moved = waiting.moved
+        if (trigger == DragShareSettings.PREVIEW_IMMEDIATE || moved) {
             tryStartPreview(waiting.latestX, waiting.latestY)
-            if (active && waiting.moved) followDeferredMove(waiting)
+            if (active && moved) followDeferredMove(waiting)
         }
     }
 
@@ -706,12 +707,12 @@ internal class DragShareController(
     private fun safeQueryTargets(payload: CapturedContent?): List<ShareTarget> {
         return try {
             val queried = ShareTargetRepository.query(context, payload)
-            ShareTargetRepository.applySettings(
-                context,
-                queried,
-                settings,
-                payload != null && payload.isImage(),
-            )
+            val image = payload?.isImage() == true
+            val ordered = ShareTargetRepository.applySettings(context, queried, settings, image)
+            val actions = if (settings.suggestions && !image) {
+                runCatching { SmartActions.targets(context, payload?.text) }.getOrDefault(emptyList())
+            } else emptyList()
+            QuickMenu.arrange(context, ordered, settings, image, actions)
         } catch (error: Throwable) {
             log("share target query failed", error)
             ArrayList()
@@ -1935,6 +1936,28 @@ internal class DragShareController(
         }
     }
     private fun launchShare(shareSession: Session, target: ShareTarget) {
+        if (target.key() == QuickMenu.MORE) {
+            try {
+                MoreTargets.open(context, shareSession.payload.text, shareSession.stagedUri)
+            } catch (_: Exception) {
+                showToast("无法打开更多应用")
+            }
+            shareSession.cancelled = true
+            return
+        }
+        target.suggestion?.let { action ->
+            try {
+                if (action.kind == SuggestedAction.Kind.COPY_LINK) {
+                    copyToClipboard(CapturedContent.text(action.value, null, null), null)
+                } else {
+                    context.startActivity(requireNotNull(action.intent()))
+                }
+            } catch (_: Exception) {
+                showToast("无法使用" + action.kind.label)
+            }
+            shareSession.cancelled = true
+            return
+        }
         if (target.isSaveToLocal()) {
             saveImageLocally(shareSession.payload.bitmap)
             shareSession.cancelled = true
@@ -2259,6 +2282,7 @@ internal class DragShareController(
     }
 
     private fun removeGestureViews(animatePreviewExit: Boolean = false) {
+        shareTargets = emptyList()
         unregisterNearHandSensor()
         cancelModernMenuDispose()
         cancelLinearMenuFadeOut()

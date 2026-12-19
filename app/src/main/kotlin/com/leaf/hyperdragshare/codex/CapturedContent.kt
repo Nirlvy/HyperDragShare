@@ -28,6 +28,9 @@ internal class CapturedContent private constructor(
     fun mimeType(): String = if (isImage()) "image/png" else "text/plain"
 
     companion object {
+        /** Only for the picker after a real image has already been staged by the module. */
+        fun stagedImage(): CapturedContent = CapturedContent(Kind.IMAGE, null, null, null, null, false)
+
         fun text(value: String?, sourcePackage: String?, sourceBounds: Rect?): CapturedContent? {
             if (value == null || value.trim().isEmpty()) {
                 return null

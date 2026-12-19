@@ -9,7 +9,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本：`1.9.5`，`versionCode 90`。
+- 当前版本：`1.9.6`，`versionCode 91`。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -46,7 +46,7 @@
    模块 Provider（日志里没有任何 `query`/`openFile`），但同样的应用在开发验证机上分享正常，原因
    未查明，不要把它写成“主流应用一律不读第三方 authority”。
    这份共享副本只能在“落点已经确定、图片确实要交给别的应用”时创建（`publish_image` RPC，由
-   `DragShareController.publishSharedCopy()` 触发），绝不能挪回 `stage_image`：它是用户
+   直接分享或“更多”选定接收应用后触发），绝不能挪回 `stage_image`：它是用户
    `Pictures` 目录下的真实文件，存在期间必然出现在相册里，而 `IS_PENDING`/`IS_TRASHED`/隐藏目录
    都会连非所有者读取一起挡掉，换 `Download`/`Documents` 也仍然被 `MediaStore.Images` 查到。
    保留期由 `SharedImageCleanupJob` 兜底，不要改成“只在下一次暂存时清理”。设置项
@@ -126,7 +126,14 @@
 18. 应用规则只收紧内容开关，不绕过系统黑名单。等待来源识别期间不得弹窗或阻止背景触摸。
     控制中心磁贴与主页共用暂停截止时间。
 
+19. 先过滤隐藏入口，再依次应用图文排序、固定与最近使用。缓存只保留应用元数据和图标工厂。
+    文字推荐仅做本地判断，必须等用户选中并松手后才交给其他应用。最近记录只保存组件名。
+    “更多”选择器不对外导出。创建一次性 PendingIntent 和记录最近应用都要校验调用方 UID。
+    图片在用户选定具体应用后才能按设置发布公共副本。
+
 ## 代码地图
+
+- `QuickMenu.kt`、`TargetCache.kt`、`MoreTargetsActivity.kt` 和 `SmartActions.kt` 负责精简菜单、图标缓存、搜索选择器和文字操作建议。
 
 - `DragShareModule.kt`：libxposed API 102 入口，限制注入包名并保证每个进程只安装一次 Hook。
 - `PortalPackage.kt`：唯一的 `PORTAL_PACKAGE` 常量，模块进程与 Hook 侧共用。
@@ -183,7 +190,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-当前应有 138 个单元测试通过，APK 输出到
+当前应有 158 个单元测试通过，APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

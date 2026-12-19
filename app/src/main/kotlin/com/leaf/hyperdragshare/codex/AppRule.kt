@@ -28,12 +28,10 @@ internal enum class AppRule(val title: String) {
         fun decode(value: String): Map<String, AppRule> = buildMap {
             for (line in value.lineSequence()) {
                 val pkg = line.substringBefore('=')
-                val rule = entriesOfRule.firstOrNull { it.name == line.substringAfter('=', "") }
+                val rule = AppRule.entries.firstOrNull { it.name == line.substringAfter('=', "") }
                 if (pkg.isNotBlank() && rule != null && rule != INHERIT) put(pkg, rule)
             }
         }
-
-        private val entriesOfRule get() = AppRule.entries
 
         fun encode(values: Map<String, AppRule>): String = values.filterValues { it != INHERIT }
             .toSortedMap().entries.joinToString("\n") { it.key + "=" + it.value.name }

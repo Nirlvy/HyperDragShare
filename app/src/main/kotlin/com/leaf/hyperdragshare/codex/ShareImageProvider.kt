@@ -34,6 +34,20 @@ class ShareImageProvider : ContentProvider() {
             ModuleActivation.recordInjected(contextOrThrow(), extras)
             return Bundle.EMPTY
         }
+        if (DragShareSettings.METHOD_RECENT == method) {
+            enforcePortalCaller()
+            DragShareSettings.rememberTarget(contextOrThrow(), arg, extras?.getBoolean("image") == true)
+            return Bundle.EMPTY
+        }
+        if (MoreTargets.METHOD == method) {
+            enforcePortalCaller()
+            val identity = Binder.clearCallingIdentity()
+            try {
+                return MoreTargets.create(contextOrThrow(), requireNotNull(extras))
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }
         if (DragShareSettings.METHOD_GET_SETTINGS == method) {
             enforcePortalCaller()
             return DragShareSettings.readLocal(contextOrThrow()).toBundle()

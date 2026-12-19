@@ -10,6 +10,7 @@ internal class ShareTarget private constructor(
     private val key: String?,
     private val packageName: String,
     private val builtIn: Boolean,
+    val suggestion: SuggestedAction? = null,
 ) {
     constructor(component: ComponentName?, label: CharSequence?, icon: Drawable?) : this(
         component,
@@ -38,6 +39,13 @@ internal class ShareTarget private constructor(
         builtIn && DragShareSettings.TARGET_TEXT_SEGMENTATION == key
 
     companion object {
+        fun action(
+            key: String,
+            label: String,
+            icon: Drawable?,
+            suggestion: SuggestedAction? = null,
+        ): ShareTarget = ShareTarget(null, label, icon, key, "builtin", true, suggestion)
+
         fun saveToLocal(icon: Drawable?): ShareTarget = ShareTarget(
             null,
             "保存到本地",

@@ -14,7 +14,7 @@ internal object ShareTargetRepository {
 
     @SuppressLint("QueryPermissionsNeeded")
     fun query(context: Context, payload: CapturedContent?): List<ShareTarget> =
-        query(context, if (payload == null) "text/plain" else payload.mimeType())
+        TargetCache.query(context, payload?.mimeType() ?: "text/plain")
 
     @SuppressLint("QueryPermissionsNeeded")
     fun query(context: Context, mimeType: String?): List<ShareTarget> {
@@ -130,7 +130,7 @@ internal object ShareTargetRepository {
                 result.add(textSegmentation)
             }
         }
-        for (key in effective.targetOrder) {
+        for (key in effective.orderFor(imagePayload)) {
             val target = visible.remove(key)
             if (target != null) {
                 result.add(target)
@@ -144,6 +144,7 @@ internal object ShareTargetRepository {
     fun orderForSettings(
         queried: List<ShareTarget>?,
         settings: DragShareSettings?,
+        image: Boolean = false,
     ): List<ShareTarget> {
         if (queried == null || queried.isEmpty()) {
             return ArrayList()
@@ -157,7 +158,7 @@ internal object ShareTargetRepository {
             }
         }
         val result = ArrayList<ShareTarget>()
-        for (key in effective.targetOrder) {
+        for (key in effective.orderFor(image)) {
             val target = remaining.remove(key)
             if (target != null) {
                 result.add(target)

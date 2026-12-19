@@ -15,7 +15,7 @@ internal object ShareLauncher {
         stagedImage: Uri?,
         fallbackImage: Uri?,
         toast: DragShareToast?,
-    ) {
+    ): Boolean {
         DragShareLog.i(
             TAG,
             "prepare target=" +
@@ -24,25 +24,24 @@ internal object ShareLauncher {
                 " mime=" + payload.mimeType(),
         )
         if (!payload.isImage()) {
-            launchAttempt(context, payload, target, null, toast)
-            return
+            return launchAttempt(context, payload, target, null, toast)
         }
         if (stagedImage == null) {
             DragShareLog.w(TAG, "image URI is not ready", null)
             toast?.show("图片准备失败")
-            return
+            return false
         }
         val retryable = fallbackImage != null && fallbackImage != stagedImage
         if (launchAttempt(context, payload, target, stagedImage, if (retryable) null else toast)) {
-            return
+            return true
         }
         if (!retryable) {
-            return
+            return false
         }
         // The preferred URI is the shared MediaStore copy; a ROM that refuses to hand it over
         // still accepts the module's own authority.
         DragShareLog.i(TAG, "retrying with the private staged URI")
-        launchAttempt(context, payload, target, fallbackImage, toast)
+        return launchAttempt(context, payload, target, fallbackImage, toast)
     }
 
     private fun launchAttempt(
@@ -94,6 +93,15 @@ internal object ShareLauncher {
                 TAG,
                 "startActivity returned target=" + target.component?.flattenToShortString(),
             )
+            // Remember only the chosen component, never the shared content.
+            runCatching {
+                context.contentResolver.call(
+                    ImageStagingClient.BASE_URI,
+                    DragShareSettings.METHOD_RECENT,
+                    target.key(),
+                    android.os.Bundle().apply { putBoolean("image", payload.isImage()) },
+                )
+            }
             ShareOutcomeProbe.verify(target, stagedImage)
             return true
         } catch (error: Throwable) {
