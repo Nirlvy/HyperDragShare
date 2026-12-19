@@ -26,6 +26,7 @@ class DragPreviewSessionTest {
     private val text = CapturedContent.text("sample", null, null)
     private val settings = DragShareSettings.fromBundle(Bundle().apply {
         putInt("ui_style", DragShareSettings.STYLE_SIMPLE)
+        putInt("preview_trigger", DragShareSettings.PREVIEW_AFTER_MOVE)
     })
     private var finishes = 0
     private var time = 0L
@@ -202,9 +203,11 @@ class DragPreviewSessionTest {
     }
 
     @Test
-    fun defaultModernStyleWaitsThenFollowsTheSameFinger() {
+    fun modernDragModeWaitsThenFollowsTheSameFinger() {
         pointer(ACTION_DOWN)
-        controller.show(text, 100f, 100f, DragShareSettings.defaults())
+        controller.show(text, 100f, 100f, DragShareSettings.fromBundle(Bundle().apply {
+            putInt("preview_trigger", DragShareSettings.PREVIEW_AFTER_MOVE)
+        }))
         pointer(ACTION_MOVE, 123)
         assertFalse(controller.isActive())
         pointer(ACTION_MOVE, 124)

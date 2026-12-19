@@ -270,6 +270,11 @@ internal class DragShareController(
         var y: Float,
         val stillDown: () -> Boolean,
     ) {
+        var latestX = x
+        var latestY = y
+        var moved = false
+        var ready = false
+
         fun hasAnchor() = x.isFinite() && y.isFinite() && x >= 0f && y >= 0f
     }
 
@@ -322,6 +327,8 @@ internal class DragShareController(
     }
 
     private fun discardPendingPreview() {
+        mainHandler.removeCallbacks(confirmEdge)
+        armedEdge = null
         mainHandler.removeCallbacks(fallbackTimeout)
         val waiting = pending
         pending = null
@@ -488,27 +495,80 @@ internal class DragShareController(
             return
         }
         sessionContact = expectedContact
-        pending = PendingPreview(payload, requestedInitialX, requestedInitialY, stillDown)
+        val waiting = PendingPreview(payload, requestedInitialX, requestedInitialY, stillDown)
+        pending = waiting
         pendingPortalHostFloatWindowSuppression = false
         refreshFallbackTimeout()
-        if (settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE) {
-            tryStartPreview(requestedInitialX, requestedInitialY)
+        if (portal && payload.sourcePackage == null && settings.rules.isNotEmpty()) {
+            PortalSourceApp.resolve(context) { source ->
+                if (pending === waiting) prepareTrigger(waiting, source)
+            }
+        } else {
+            prepareTrigger(waiting, payload.sourcePackage)
         }
     }
 
-    private fun tryStartPreview(x: Float, y: Float) {
+    private fun prepareTrigger(waiting: PendingPreview, source: String?) {
+        val rule = AppRule.resolve(settings, source)
+        // Keep the host suppressed until UP, even if a per-app rule rejects this content.
+        if (!rule.allows(waiting.payload.isImage())) return
+        trigger = rule.trigger(settings.previewTrigger)
+        waiting.ready = true
+        if (trigger == DragShareSettings.PREVIEW_EDGE) refreshDisplayGeometry()
+        if (trigger == DragShareSettings.PREVIEW_IMMEDIATE || waiting.moved) {
+            tryStartPreview(waiting.latestX, waiting.latestY)
+            if (active && waiting.moved) followDeferredMove(waiting)
+        }
+    }
+
+    private fun followDeferredMove(waiting: PendingPreview) {
+        if (!waiting.stillDown() || (portal && sessionContact !== contact)) return
+        if (!portal || rootTracking) startBackgroundBlockerIfEnabled()
+        handlePointerOnMain(waiting.latestX, waiting.latestY)
+    }
+
+    private var trigger = DragShareSettings.PREVIEW_EDGE
+    private var armedEdge: Int? = null
+    private val confirmEdge = Runnable {
+        val waiting = pending ?: return@Runnable
+        tryStartPreview(waiting.latestX, waiting.latestY, confirm = true)
+        if (active) followDeferredMove(waiting)
+    }
+
+    private fun tryStartPreview(x: Float, y: Float, confirm: Boolean = false) {
         val waiting = pending ?: return
         fun expired() = destroyed || !waiting.stillDown() ||
             (portal && (sessionContact !== contact || portalPaused()))
         if (expired()) return
-        if (settings.previewTrigger != DragShareSettings.PREVIEW_IMMEDIATE && !waiting.hasAnchor()) {
-            // No host coordinate on cold start. Establish an anchor, never use display center.
+        if (!confirm) {
+            waiting.latestX = x
+            waiting.latestY = y
+            waiting.moved = true
+        }
+        if (!waiting.ready) return
+        if (trigger != DragShareSettings.PREVIEW_IMMEDIATE && !waiting.hasAnchor()) {
             waiting.x = x
             waiting.y = y
             return
         }
-        if (!GestureMath.shouldStartPreview(
-                settings, context.resources.displayMetrics.density, waiting.x, waiting.y, x, y,
+        val density = context.resources.displayMetrics.density
+        if (trigger == DragShareSettings.PREVIEW_EDGE) {
+            val side = EdgeGesture.side(
+                settings, density, screenWidth, screenHeight, topInset, bottomInset,
+                waiting.x, waiting.y, x, y,
+            )
+            if (side != armedEdge) {
+                mainHandler.removeCallbacks(confirmEdge)
+                armedEdge = side
+                if (side != null) mainHandler.postDelayed(confirmEdge, EdgeGesture.DWELL_MS)
+                return
+            }
+            if (!confirm || side == null) return
+            if (configuredSimpleMenuPosition == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND) {
+                nearHandSide = side
+            }
+        } else if (!GestureMath.shouldStartPreview(
+                settings, density, waiting.x, waiting.y, x, y, trigger,
             )
         ) return
 
@@ -541,6 +601,12 @@ internal class DragShareController(
             }
             active = true
             pending = null
+            armedEdge = null
+            if (settings.hapticFeedback) {
+                runCatching {
+                    previewView?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                }
+            }
             registerNearHandSensorIfNeeded()
             traceAccessibility("overlay added kind=" + payload.kind)
         } catch (error: Throwable) {
@@ -1125,6 +1191,14 @@ internal class DragShareController(
             if (portal && source != "root") refreshFallbackTimeout()
             tryStartPreview(x, y)
         }
+        if (active && trigger == DragShareSettings.PREVIEW_EDGE &&
+            (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) &&
+            EdgeGesture.inCenter(x, y, screenWidth, screenHeight)
+        ) {
+            cancelGestureOnMain()
+            if (action == MotionEvent.ACTION_UP) beforeFinish?.run()
+            return
+        }
         if (!active) return
         recordPointer(action, source)
         // Only pilfer once the authoritative root stream has produced an
@@ -1495,10 +1569,7 @@ internal class DragShareController(
             circle.expand(circleEdge, lastX, lastY)
             updatePreviewPosition(lastX, lastY)
             startCirclePreviewAnimation()
-            log(
-                "circle menu shown edge=" + circleEdge +
-                    " pointer=" + Math.round(lastX) + "," + Math.round(lastY),
-            )
+            log("circle menu shown edge=" + circleEdge)
             mainHandler.post { updateSelectedTarget(lastX, lastY) }
             return
         }

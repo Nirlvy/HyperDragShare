@@ -144,6 +144,7 @@ private sealed interface SettingsRoute : NavKey {
     data object Visibility : SettingsRoute
     data object Order : SettingsRoute
     data object Blacklist : SettingsRoute
+    data object AppRules : SettingsRoute
     data object Licenses : SettingsRoute
 }
 
@@ -179,6 +180,17 @@ internal fun DragShareSettingsApp(context: Context) {
         }
         settings = next
     }
+    // A tile click can happen while this Activity remains visible behind the shade.
+    DisposableEffect(context) {
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                val fresh = DragShareSettings.readLocal(context)
+                if (fresh.pauseUntilMillis != settings.pauseUntilMillis) settings = fresh
+            }
+        }
+        context.contentResolver.registerContentObserver(DragShareSettings.settingsUri(), false, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
     val currentSettings = rememberUpdatedState(settings)
     val currentPersist = rememberUpdatedState(persist)
     val currentDark = rememberUpdatedState(dark)
@@ -199,6 +211,7 @@ internal fun DragShareSettingsApp(context: Context) {
                     onOpenVisibility = { backStack.add(SettingsRoute.Visibility) },
                     onOpenOrder = { backStack.add(SettingsRoute.Order) },
                     onOpenBlacklist = { backStack.add(SettingsRoute.Blacklist) },
+                    onOpenRules = { backStack.add(SettingsRoute.AppRules) },
                     onOpenLicenses = { backStack.add(SettingsRoute.Licenses) },
                     persist = currentPersist.value,
                 )
@@ -225,6 +238,15 @@ internal fun DragShareSettingsApp(context: Context) {
                     settings = currentSettings.value,
                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                     persist = currentPersist.value,
+                )
+            }
+            entry(SettingsRoute.AppRules) {
+                AccessibilityBlacklistPage(
+                    context = context,
+                    settings = currentSettings.value,
+                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                    persist = currentPersist.value,
+                    rulesOnly = true,
                 )
             }
             entry(SettingsRoute.Licenses) {
@@ -290,6 +312,7 @@ private fun MainShell(
     onOpenVisibility: () -> Unit,
     onOpenOrder: () -> Unit,
     onOpenBlacklist: () -> Unit,
+    onOpenRules: () -> Unit,
     onOpenLicenses: () -> Unit,
     persist: (DragShareSettings) -> Unit,
 ) {
@@ -354,6 +377,7 @@ private fun MainShell(
                         onOpenVisibility = onOpenVisibility,
                         onOpenOrder = onOpenOrder,
                         onOpenBlacklist = onOpenBlacklist,
+                        onOpenRules = onOpenRules,
                         persist = persist,
                     )
 
@@ -493,6 +517,7 @@ private fun SettingsPage(
     onOpenVisibility: () -> Unit,
     onOpenOrder: () -> Unit,
     onOpenBlacklist: () -> Unit,
+    onOpenRules: () -> Unit,
     persist: (DragShareSettings) -> Unit,
 ) {
     var showAccessibilityDialog by remember { mutableStateOf(false) }
@@ -590,6 +615,15 @@ private fun SettingsPage(
                     OverlayDropdownPreference(
                         title = "小窗触发方式",
                         summary = when {
+                            settings.previewTrigger == DragShareSettings.PREVIEW_EDGE ->
+                                when {
+                                    settings.uiStyle == DragShareSettings.STYLE_PORTAL ->
+                                        "拖到底边稍停，移回屏幕中央取消"
+                                    settings.uiStyle == DragShareSettings.STYLE_CIRCLE ||
+                                        settings.simpleMenuPosition == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND ->
+                                        "拖到左边或右边稍停，移回屏幕中央取消"
+                                    else -> "拖到菜单所在边缘稍停，移回屏幕中央取消"
+                                }
                             settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE ->
                                 "识别到长按内容就显示小窗"
                             settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ->
@@ -601,11 +635,24 @@ private fun SettingsPage(
                                 "长按后向左或向右拖动"
                             else -> "长按后向菜单所在的屏幕边缘拖动"
                         },
-                        items = listOf("长按即显示", "拖动后显示（默认）", "朝菜单方向拖动"),
+                        items = listOf("长按即显示", "拖动后显示", "朝菜单方向拖动", "仅边缘触发（默认）"),
                         selectedIndex = settings.previewTrigger,
                         onSelectedIndexChange = { persist(copySettings(settings, previewTrigger = it)) },
                     )
-                    if (settings.previewTrigger != DragShareSettings.PREVIEW_IMMEDIATE) {
+                    ArrowPreference(
+                        title = "按应用设置",
+                        summary = "已设置 ${settings.rules.size} 个应用 · 可单独禁用、仅边缘或限制内容",
+                        onClick = onOpenRules,
+                    )
+                    SwitchPreference(
+                        title = "触发时轻震",
+                        summary = "小窗出现时反馈一次，遵循系统触感设置",
+                        checked = settings.hapticFeedback,
+                        onCheckedChange = { persist(copySettings(settings, hapticFeedback = it)) },
+                    )
+                    if (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ||
+                        settings.previewTrigger == DragShareSettings.PREVIEW_TOWARD_MENU
+                    ) {
                         SliderPreference(
                             title = "小窗触发距离",
                             summary = "从长按识别处算起，调大可减少误触",
@@ -1584,10 +1631,12 @@ private data class AccessibilityBlacklistApp(
     val label: String,
     val iconBitmap: Bitmap?,
     val builtInReason: String?,
+    val game: Boolean = false,
 )
 
 @Composable
 private fun AccessibilityBlacklistPage(
+    rulesOnly: Boolean = false,
     context: Context,
     settings: DragShareSettings,
     onBack: () -> Unit,
@@ -1608,8 +1657,8 @@ private fun AccessibilityBlacklistPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = "应用黑名单",
-                largeTitle = "应用黑名单",
+                title = if (rulesOnly) "按应用设置" else "应用黑名单",
+                largeTitle = if (rulesOnly) "按应用设置" else "应用黑名单",
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackNavigationIcon(onClick = onBack) },
             )
@@ -1656,7 +1705,52 @@ private fun AccessibilityBlacklistPage(
                         onExpandedChange = { searchExpanded = it },
                     ) {}
                 }
-                if (filteredApps.isEmpty()) {
+                if (rulesOnly) {
+                    item(key = "rules-help") {
+                        SmallTitle(text = if (settings.isPortalCaptureMode()) {
+                            "系统黑名单优先。未能识别来源时，仅允许边缘触发。"
+                        } else {
+                            "黑名单优先，桌面和输入法始终跳过。"
+                        })
+                        val games = allApps.filter { it.game && it.packageName !in settings.rules }
+                        if (games.isNotEmpty()) {
+                            Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                ArrowPreference(
+                                    title = "禁用未设置的游戏（${games.size}）",
+                                    summary = "按系统分类识别，保留已有规则",
+                                    onClick = {
+                                        val rules = settings.rules + games.associate { it.packageName to AppRule.OFF }
+                                        persist(copySettings(settings, appRules = AppRule.encode(rules)))
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    val sorted = filteredApps.sortedByDescending { it.packageName in settings.rules }
+                    items(sorted, key = { it.packageName }) { app ->
+                        val key = app.packageName
+                        val reason = if (settings.isAccessibilityCaptureMode()) {
+                            app.builtInReason ?: if (settings.isAccessibilityPackageBlacklisted(key)) "已加入黑名单" else null
+                        } else null
+                        Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)) {
+                            if (reason != null) {
+                                BasicComponent(title = app.label, summary = reason)
+                            } else {
+                                OverlayDropdownPreference(
+                                    title = app.label,
+                                    summary = key,
+                                    items = AppRule.entries.map { it.title },
+                                    selectedIndex = (settings.rules[key] ?: AppRule.INHERIT).ordinal,
+                                    onSelectedIndexChange = { index ->
+                                        val rules = settings.rules + (key to AppRule.entries[index])
+                                        persist(copySettings(settings, appRules = AppRule.encode(rules)))
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (filteredApps.isEmpty()) item { SmallTitle(text = "没有匹配的应用") }
+                } else if (filteredApps.isEmpty()) {
                     item(key = "blacklist-empty") {
                         Text(
                             text = "没有匹配的应用",
@@ -2017,6 +2111,7 @@ private fun queryAccessibilityBlacklistApps(context: Context): List<Accessibilit
             label = info.loadLabel(packageManager).toString().ifBlank { packageName },
             iconBitmap = icon,
             builtInReason = builtInReason,
+            game = info.category == android.content.pm.ApplicationInfo.CATEGORY_GAME,
         )
     }
     return apps.sortedWith(
@@ -2203,6 +2298,8 @@ private fun copySettings(
     previewDistanceDp: Int = current.previewDistanceDp,
     accessibilitySkipEditableControls: Boolean = current.accessibilitySkipEditableControls,
     pauseUntilMillis: Long = current.pauseUntilMillis,
+    hapticFeedback: Boolean = current.hapticFeedback,
+    appRules: String = current.appRules,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -2234,6 +2331,8 @@ private fun copySettings(
     previewDistanceDp,
     accessibilitySkipEditableControls,
     pauseUntilMillis,
+    hapticFeedback,
+    appRules,
 )
 
 @Suppress("DEPRECATION")

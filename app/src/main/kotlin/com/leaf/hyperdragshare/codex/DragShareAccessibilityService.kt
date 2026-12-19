@@ -168,6 +168,10 @@ class DragShareAccessibilityService : AccessibilityService() {
         trace("gesture=" + gestureId + " roots=" + roots.size)
         for (windowRoot in roots) {
             try {
+                val source = windowRoot.root.packageName?.toString()
+                if (AppRule.resolve(settings, source) == AppRule.OFF) {
+                    return AccessibilityCandidateSelector.Selection(null)
+                }
                 val snapshots = snapshotTree(windowRoot.root, windowRoot.layer)
                 if (AccessibilityCandidateSelector.isProtectedControl(
                         snapshots, x, y, settings.accessibilitySkipEditableControls,

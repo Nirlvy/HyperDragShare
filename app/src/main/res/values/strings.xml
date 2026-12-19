@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tile_title">拖动分享</string>
     <string name="app_name">HyperDragShare</string>
     <string name="xposed_description">HyperDragShare：为传送门增加跟手预览、可配置分享菜单、文本分词和图片本地保存</string>
     <string name="accessibility_service_label">HyperDragShare</string>

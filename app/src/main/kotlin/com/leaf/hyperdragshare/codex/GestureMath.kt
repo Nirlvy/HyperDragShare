@@ -17,8 +17,10 @@ internal object GestureMath {
         startY: Float,
         x: Float,
         y: Float,
+        trigger: Int = settings.previewTrigger,
     ): Boolean {
-        if (settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE) return true
+        if (trigger == DragShareSettings.PREVIEW_IMMEDIATE) return true
+        if (trigger == DragShareSettings.PREVIEW_EDGE) return false
         if (!density.isFinite() || density <= 0f || !startX.isFinite() || !startY.isFinite() ||
             !x.isFinite() || !y.isFinite()
         ) return false
@@ -26,7 +28,7 @@ internal object GestureMath {
         val dx = abs(x - startX)
         val dy = abs(y - startY)
         val distance = settings.previewDistanceDp * density
-        if (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE) {
+        if (trigger == DragShareSettings.PREVIEW_AFTER_MOVE) {
             return dx * dx + dy * dy >= distance * distance
         }
         val position = if (settings.uiStyle == DragShareSettings.STYLE_PORTAL) {

@@ -36,16 +36,20 @@ internal class DragShareSettings(
     logLevel: Int,
     logDestination: Int,
     sharedCopyLocation: Int,
-    previewTrigger: Int = PREVIEW_AFTER_MOVE,
+    previewTrigger: Int = PREVIEW_EDGE,
     previewDistanceDp: Int = DEFAULT_PREVIEW_DISTANCE_DP,
     val accessibilitySkipEditableControls: Boolean = true,
     val pauseUntilMillis: Long = 0L,
+    val hapticFeedback: Boolean = true,
+    val appRules: String = "",
 ) {
     val previewTrigger = when (previewTrigger) {
-        PREVIEW_IMMEDIATE, PREVIEW_TOWARD_MENU -> previewTrigger
+        PREVIEW_IMMEDIATE, PREVIEW_TOWARD_MENU, PREVIEW_EDGE -> previewTrigger
         else -> PREVIEW_AFTER_MOVE
     }
     val previewDistanceDp = previewDistanceDp.coerceIn(MIN_PREVIEW_DISTANCE_DP, MAX_PREVIEW_DISTANCE_DP)
+
+    val rules = AppRule.decode(appRules)
 
     fun isPaused(now: Long = System.currentTimeMillis()): Boolean =
         isPauseActive(pauseUntilMillis, now)
@@ -715,6 +719,8 @@ internal class DragShareSettings(
             .putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
             .putBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, accessibilitySkipEditableControls)
             .putLong(KEY_PAUSE_UNTIL_MILLIS, pauseUntilMillis)
+            .putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
+            .putString(KEY_APP_RULES, appRules)
             .apply()
         DragShareLog.configure(this)
         DragShareLog.i(
@@ -777,6 +783,8 @@ internal class DragShareSettings(
         result.putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
         result.putBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, accessibilitySkipEditableControls)
         result.putLong(KEY_PAUSE_UNTIL_MILLIS, pauseUntilMillis)
+        result.putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
+        result.putString(KEY_APP_RULES, appRules)
         return result
     }
 
@@ -819,10 +827,18 @@ internal class DragShareSettings(
         const val PREVIEW_IMMEDIATE = 0
         const val PREVIEW_AFTER_MOVE = 1
         const val PREVIEW_TOWARD_MENU = 2
+        const val PREVIEW_EDGE = 3
         const val MIN_PREVIEW_DISTANCE_DP = 12
         const val DEFAULT_PREVIEW_DISTANCE_DP = 24
         const val MAX_PREVIEW_DISTANCE_DP = 64
         const val PAUSE_DURATION_MILLIS = 15 * 60_000L
+
+        fun setPause(context: Context, pause: Boolean) {
+            val until = if (pause) System.currentTimeMillis() + PAUSE_DURATION_MILLIS else 0L
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putLong(KEY_PAUSE_UNTIL_MILLIS, until).apply()
+            context.contentResolver.notifyChange(settingsUri(), null)
+        }
 
         fun isPauseActive(until: Long, now: Long = System.currentTimeMillis()): Boolean =
             until > now && until - now <= PAUSE_DURATION_MILLIS
@@ -985,6 +1001,8 @@ internal class DragShareSettings(
         private const val KEY_PREVIEW_DISTANCE_DP = "preview_distance_dp"
         private const val KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS = "accessibility_skip_editable_controls"
         private const val KEY_PAUSE_UNTIL_MILLIS = "pause_until_millis"
+        private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
+        private const val KEY_APP_RULES = "app_rules"
         private const val KEY_SHARED_COPY_LOCATION = "shared_copy_location"
 
 
@@ -1104,10 +1122,12 @@ internal class DragShareSettings(
                     KEY_SHARED_COPY_LOCATION,
                     DEFAULT_SHARED_COPY_LOCATION,
                 ),
-                preferences.getInt(KEY_PREVIEW_TRIGGER, PREVIEW_AFTER_MOVE),
+                preferences.getInt(KEY_PREVIEW_TRIGGER, PREVIEW_EDGE),
                 preferences.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
                 preferences.getBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, true),
                 preferences.getLong(KEY_PAUSE_UNTIL_MILLIS, 0L),
+                preferences.getBoolean(KEY_HAPTIC_FEEDBACK, true),
+                preferences.getString(KEY_APP_RULES, "").orEmpty(),
             )
         }
 
@@ -1227,10 +1247,12 @@ internal class DragShareSettings(
                     KEY_SHARED_COPY_LOCATION,
                     DEFAULT_SHARED_COPY_LOCATION,
                 ),
-                bundle.getInt(KEY_PREVIEW_TRIGGER, PREVIEW_AFTER_MOVE),
+                bundle.getInt(KEY_PREVIEW_TRIGGER, PREVIEW_EDGE),
                 bundle.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
                 bundle.getBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, true),
                 bundle.getLong(KEY_PAUSE_UNTIL_MILLIS, 0L),
+                bundle.getBoolean(KEY_HAPTIC_FEEDBACK, true),
+                bundle.getString(KEY_APP_RULES, "").orEmpty(),
             )
         }
 

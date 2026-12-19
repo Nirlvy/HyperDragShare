@@ -18,9 +18,10 @@ class PreviewTriggerTest {
         DragShareSettings.fromBundle(Bundle().apply(block))
 
     @Test
-    fun oldAndInvalidSettingsUseDragByDefault() {
-        for (settings in listOf(DragShareSettings.defaults(), options {}, options { putInt("preview_trigger", -1) })) {
-            assertEquals(DragShareSettings.PREVIEW_AFTER_MOVE, settings.previewTrigger)
+    fun unsetTriggersUseEdgeAndInvalidSettingsStillRequireMotion() {
+        assertEquals(DragShareSettings.PREVIEW_AFTER_MOVE, options { putInt("preview_trigger", -1) }.previewTrigger)
+        for (settings in listOf(DragShareSettings.defaults(), options {})) {
+            assertEquals(DragShareSettings.PREVIEW_EDGE, settings.previewTrigger)
             assertEquals(24, settings.previewDistanceDp)
             assertTrue(settings.accessibilitySkipEditableControls)
             assertFalse(settings.isPaused())
@@ -64,7 +65,7 @@ class PreviewTriggerTest {
 
     @Test
     fun distanceUsesDisplayDensityAndStraightLineDisplacement() {
-        val settings = DragShareSettings.defaults()
+        val settings = options { putInt("preview_trigger", DragShareSettings.PREVIEW_AFTER_MOVE) }
         fun accepts(x: Float, y: Float) = GestureMath.shouldStartPreview(settings, 2f, 0f, 0f, x, y)
         assertFalse(accepts(47f, 0f))
         assertTrue(accepts(48f, 0f))

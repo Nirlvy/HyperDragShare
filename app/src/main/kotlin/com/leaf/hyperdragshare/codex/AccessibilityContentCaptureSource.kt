@@ -106,7 +106,8 @@ internal class AccessibilityContentCaptureSource(
                 }
                 val settings = DragShareSettings.readLocal(service)
                 if (!settings.isAccessibilityCaptureMode() || settings.isPaused() ||
-                    !settings.isSharingEnabled(selection.isImage())
+                    !settings.isSharingEnabled(selection.isImage()) ||
+                    !AppRule.resolve(settings, selection.candidate.sourcePackage).allows(selection.isImage())
                 ) {
                     service.trace("gesture=" + gestureId + " sharing disabled")
                     mainHandler.post { gestureDetector.captureFailed(gestureId) }
