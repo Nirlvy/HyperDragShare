@@ -23,6 +23,28 @@ final class AccessibilityNodeClassifier {
         this.screenHeight = Math.max(1, screenHeight);
     }
 
+    // Check before ranking candidates. An empty editor or a slider can sit over a
+    // larger text/image node that would otherwise win when the control is skipped.
+    static boolean isProtectedTouch(List<AccessibilityNodeSnapshot> snapshots,
+            float x, float y, boolean skipEditableControls) {
+        for (AccessibilityNodeSnapshot node : snapshots) {
+            if (!node.visible || !node.bounds.contains((int) x, (int) y)) {
+                continue;
+            }
+            if (node.password) {
+                return true;
+            }
+            if (skipEditableControls) {
+                String type = lower(node.className);
+                if (node.editable || type.endsWith("edittext") || type.endsWith("seekbar")
+                        || type.endsWith("slider") || type.endsWith("ratingbar")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     Buckets classify(List<AccessibilityNodeSnapshot> snapshots) {
         Buckets buckets = new Buckets();
         if (snapshots == null) {

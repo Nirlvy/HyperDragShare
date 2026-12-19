@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import android.content.res.Configuration;
@@ -19,6 +20,37 @@ import java.util.List;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
 public final class DragShareSettingsTest {
+    @Test
+    public void previewDefaultsApplyToExistingPreferencesAndOldPortalBundles() {
+        for (DragShareSettings settings : Arrays.asList(DragShareSettings.defaults(),
+                DragShareSettings.fromBundle(new Bundle()),
+                DragShareSettings.readLocal(RuntimeEnvironment.getApplication()))) {
+            assertEquals(DragShareSettings.PREVIEW_AFTER_MOVE, settings.previewTrigger);
+            assertEquals(24, settings.previewDistanceDp);
+            assertTrue(settings.skipEditableControls);
+        }
+    }
+
+    @Test
+    public void previewRulesSurviveLocalAndPortalRoundTripAndClampInvalidValues() {
+        Bundle values = new Bundle();
+        values.putInt("preview_trigger", DragShareSettings.PREVIEW_TOWARD_MENU);
+        values.putInt("preview_distance_dp", 40);
+        values.putBoolean("accessibility_skip_editable_controls", false);
+        DragShareSettings.fromBundle(values).saveLocal(RuntimeEnvironment.getApplication());
+        DragShareSettings saved = DragShareSettings.readLocal(RuntimeEnvironment.getApplication());
+        DragShareSettings result = DragShareSettings.fromBundle(saved.toBundle());
+        assertEquals(DragShareSettings.PREVIEW_TOWARD_MENU, result.previewTrigger);
+        assertEquals(40, result.previewDistanceDp);
+        assertFalse(result.skipEditableControls);
+        values.putInt("preview_trigger", -1);
+        values.putInt("preview_distance_dp", -1);
+        assertEquals(DragShareSettings.PREVIEW_AFTER_MOVE, DragShareSettings.fromBundle(values).previewTrigger);
+        assertEquals(12, DragShareSettings.fromBundle(values).previewDistanceDp);
+        values.putInt("preview_distance_dp", 1000);
+        assertEquals(64, DragShareSettings.fromBundle(values).previewDistanceDp);
+    }
+
     @Test
     public void defaultsUseModernStyleAndFullIconOpacity() {
         DragShareSettings settings = DragShareSettings.defaults();

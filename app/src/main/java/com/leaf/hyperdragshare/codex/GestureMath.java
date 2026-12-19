@@ -9,6 +9,35 @@ final class GestureMath {
         return pointerY >= triggerTop;
     }
 
+    /** Displacement from the long-press point, never the sum of jitter between frames. */
+    static boolean shouldStartPreview(DragShareSettings settings, float density,
+            float startX, float startY, float x, float y) {
+        if (settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE) {
+            return true;
+        }
+        if (!Float.isFinite(x) || !Float.isFinite(y)
+                || !Float.isFinite(startX) || !Float.isFinite(startY)) {
+            return false;
+        }
+        float dx = x - startX;
+        float dy = y - startY;
+        float distance = settings.previewDistanceDp * density;
+        if (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE) {
+            return dx * dx + dy * dy >= distance * distance;
+        }
+        int position = settings.uiStyle == DragShareSettings.STYLE_PORTAL
+                ? DragShareSettings.SIMPLE_MENU_POSITION_BOTTOM : settings.simpleMenuPosition;
+        // Near-hand side is determined by the sensor only after the preview starts.
+        if (settings.uiStyle == DragShareSettings.STYLE_CIRCLE
+                || position == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND) {
+            return Math.abs(dx) >= distance && Math.abs(dx) >= Math.abs(dy);
+        }
+        boolean horizontal = position == DragShareSettings.SIMPLE_MENU_POSITION_LEFT
+                || position == DragShareSettings.SIMPLE_MENU_POSITION_RIGHT;
+        boolean onAxis = horizontal ? Math.abs(dx) >= Math.abs(dy) : Math.abs(dy) >= Math.abs(dx);
+        return onAxis && hasMovedTowardMenu(position, startX, startY, x, y, distance);
+    }
+
     static boolean hasMovedTowardMenu(
             int menuPosition,
             float startX,

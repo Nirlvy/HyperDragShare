@@ -45,6 +45,8 @@ final class AccessibilityCandidateSelector {
     }
 
     static final class Selection {
+        // Terminal rejection, distinct from a transient missing node (which can be retried).
+        static final Selection BLOCKED = new Selection(null);
         final AccessibilityCandidate candidate;
 
         Selection(AccessibilityCandidate candidate) {

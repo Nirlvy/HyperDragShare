@@ -258,6 +258,9 @@ private fun MainPage(
             }
         }
     }
+    var previewDistanceDp by remember(settings.previewDistanceDp) {
+        mutableFloatStateOf(settings.previewDistanceDp.toFloat())
+    }
     var edgeTriggerDp by remember(settings.edgeTriggerDp) {
         mutableFloatStateOf(settings.edgeTriggerDp.toFloat())
     }
@@ -350,6 +353,44 @@ private fun MainPage(
                             }
                         },
                     )
+                    OverlayDropdownPreference(
+                        title = "小窗触发方式",
+                        summary = when (settings.previewTrigger) {
+                            DragShareSettings.PREVIEW_IMMEDIATE -> "识别到长按就显示小窗"
+                            DragShareSettings.PREVIEW_TOWARD_MENU -> when {
+                                settings.uiStyle == DragShareSettings.STYLE_CIRCLE ->
+                                    "长按后向左或向右拖动"
+                                settings.uiStyle == DragShareSettings.STYLE_PORTAL ->
+                                    "长按后向下拖动"
+                                settings.simpleMenuPosition == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND ->
+                                    "长按后左右拖动均可，菜单仍按倾斜方向选边"
+                                else -> "长按后朝设置的菜单边缘拖动"
+                            }
+                            else -> "长按后继续拖动才显示，原地松手不弹窗"
+                        },
+                        items = listOf("长按立即显示", "长按后拖动", "朝菜单方向拖动"),
+                        selectedIndex = settings.previewTrigger,
+                        onSelectedIndexChange = { selected ->
+                            persist(copySettings(settings, previewTrigger = selected))
+                        },
+                    )
+                    if (settings.previewTrigger != DragShareSettings.PREVIEW_IMMEDIATE) {
+                        SliderPreference(
+                            title = "小窗触发距离",
+                            summary = "从长按识别的位置算起，距离越大越不易误触",
+                            value = previewDistanceDp,
+                            valueText = "${previewDistanceDp.roundToInt()} dp",
+                            valueRange = DragShareSettings.MIN_PREVIEW_DISTANCE_DP.toFloat()
+                                ..DragShareSettings.MAX_PREVIEW_DISTANCE_DP.toFloat(),
+                            steps = 12,
+                            showKeyPoints = true,
+                            keyPoints = listOf(12f, 24f, 40f, 64f),
+                            onValueChange = { previewDistanceDp = it },
+                            onValueChangeFinished = {
+                                persist(copySettings(settings, previewDistanceDp = previewDistanceDp.roundToInt()))
+                            },
+                        )
+                    }
                     ArrowPreference(
                         title = "应用黑名单",
                         summary = if (settings.isPortalCaptureMode) {
@@ -377,6 +418,14 @@ private fun MainPage(
                         },
                     )
                     if (settings.isAccessibilityCaptureMode) {
+                        SwitchPreference(
+                            title = "避开输入框和滑块",
+                            summary = "编辑文字、拖动进度条时不触发分享",
+                            checked = settings.skipEditableControls,
+                            onCheckedChange = { checked ->
+                                persist(copySettings(settings, skipEditableControls = checked))
+                            },
+                        )
                         SwitchPreference(
                             title = "横屏启用识别",
                             summary = "横屏时也允许无障碍读取长按内容",
@@ -437,7 +486,7 @@ private fun MainPage(
                     }
                     SwitchPreference(
                         title = "启用文字分享",
-                        summary = "长按文字时显示分享菜单",
+                        summary = "允许拖动文字进行复制、分词或分享",
                         checked = settings.textSharingEnabled,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, textSharingEnabled = checked))
@@ -453,7 +502,7 @@ private fun MainPage(
                     )
                     SwitchPreference(
                         title = "启用图片分享",
-                        summary = "长按图片时显示分享菜单",
+                        summary = "允许拖动图片进行复制、保存或分享",
                         checked = settings.imageSharingEnabled,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, imageSharingEnabled = checked))
@@ -688,7 +737,7 @@ private fun MainPage(
                     )
                     SwitchPreference(
                         title = "手指移开时关闭分享菜单",
-                        summary = "适用于简洁、流光和环形样式，可重新移入触发",
+                        summary = "所有样式均可在同一次拖动中移回边缘重新展开",
                         checked = settings.closeMenuWhenPointerLeaves,
                         onCheckedChange = { checked ->
                             persist(
@@ -1951,6 +2000,9 @@ private fun copySettings(
         current.accessibilityRecognitionSensitivityPercent,
     logLevel: Int = current.logLevel,
     logDestination: Int = current.logDestination,
+    previewTrigger: Int = current.previewTrigger,
+    previewDistanceDp: Int = current.previewDistanceDp,
+    skipEditableControls: Boolean = current.skipEditableControls,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -1977,6 +2029,9 @@ private fun copySettings(
     modernGlassOpacityPercent,
     logLevel,
     logDestination,
+    previewTrigger,
+    previewDistanceDp,
+    skipEditableControls,
 )
 
 @Suppress("DEPRECATION")

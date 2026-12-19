@@ -156,6 +156,10 @@ final class PortalHooks {
         XC_MethodHook showHook = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
+                DragShareController atPick = controller;
+                Object contact = atPick == null ? null : atPick.rootContact();
+                float pickX = atPick == null ? -1f : atPick.latestPointerX();
+                float pickY = atPick == null ? -1f : atPick.latestPointerY();
                 if (!activationReported) {
                     Context context = ((Context) param.thisObject).getApplicationContext();
                     activationReported = reportPortalActivation(context);
@@ -169,19 +173,28 @@ final class PortalHooks {
                 DragShareController current = controller;
                 if (current != null) {
                     CapturedContent content = PortalContentCaptureSource.capture(param.thisObject);
-                    if (content == null) {
+                    if (content == null || !settings.isSharingEnabled(content.isImage())) {
+                        return;
+                    }
+                    // A late pick (or an injected long press without an evdev DOWN) has
+                    // no matching physical UP. Do not create a drag from stale coordinates.
+                    if (hasReadyRootSource() && (atPick != current || contact == null
+                            || contact != current.rootContact())) {
+                        DragShareLog.d(TAG, "ignoring pick without a live root contact");
+                        param.setResult(null);
                         return;
                     }
                     PointF point = PortalContentCaptureSource.initialPoint(
                             param.thisObject,
-                            current.latestPointerX(),
-                            current.latestPointerY());
+                            pickX,
+                            pickY);
                     current.reservePortalHostFloatWindowSuppression();
                     current.show(
                             content,
                             point == null ? -1f : point.x,
                             point == null ? -1f : point.y,
-                            settings);
+                            settings,
+                            contact);
                 }
             }
         };
@@ -417,7 +430,7 @@ final class PortalHooks {
                     y,
                     eventTime,
                     "root",
-                    action == MotionEvent.ACTION_UP
+                    action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
                             ? PortalHooks::replayDeferredHostCalls
                             : null);
         }
@@ -428,7 +441,7 @@ final class PortalHooks {
             String kind) {
         synchronized (DEFERRED_HOST_LOCK) {
             DragShareController current = controller;
-            if (current == null || !current.isActive() || !hasReadyRootSource()) {
+            if (current == null || !current.hasGesture() || !hasReadyRootSource()) {
                 return false;
             }
             for (DeferredHostCall existing : DEFERRED_HOST_CALLS) {

@@ -47,6 +47,15 @@ public final class DragShareSettings {
     @Deprecated
     public static final int STYLE_CARD = STYLE_PORTAL;
 
+    public static final int PREVIEW_IMMEDIATE = 0;
+    public static final int PREVIEW_AFTER_MOVE = 1;
+    public static final int PREVIEW_TOWARD_MENU = 2;
+    public static final int DEFAULT_PREVIEW_TRIGGER = PREVIEW_AFTER_MOVE;
+    public static final int MIN_PREVIEW_DISTANCE_DP = 12;
+    public static final int DEFAULT_PREVIEW_DISTANCE_DP = 24;
+    public static final int MAX_PREVIEW_DISTANCE_DP = 64;
+    public static final boolean DEFAULT_SKIP_EDITABLE_CONTROLS = true;
+
     public static final int MIN_EDGE_TRIGGER_DP = 24;
     public static final int DEFAULT_EDGE_TRIGGER_DP = 56;
     public static final int MAX_EDGE_TRIGGER_DP = 200;
@@ -116,6 +125,9 @@ public final class DragShareSettings {
     private static final String PREFS_NAME = "drag_share_settings";
     private static final String KEY_COLOR_MODE = "color_mode";
     private static final String KEY_CONTENT_CAPTURE_MODE = "content_capture_mode";
+    private static final String KEY_PREVIEW_TRIGGER = "preview_trigger";
+    private static final String KEY_PREVIEW_DISTANCE_DP = "preview_distance_dp";
+    private static final String KEY_SKIP_EDITABLE_CONTROLS = "accessibility_skip_editable_controls";
     private static final String KEY_UI_STYLE = "ui_style";
     private static final String KEY_EDGE_TRIGGER_DP = "edge_trigger_dp";
     private static final String KEY_SCROLL_SPEED = "scroll_speed_dp_per_second";
@@ -149,6 +161,9 @@ public final class DragShareSettings {
     public final int colorMode;
     public final int contentCaptureMode;
     public final int uiStyle;
+    public final int previewTrigger;
+    public final int previewDistanceDp;
+    public final boolean skipEditableControls;
     public final int edgeTriggerDp;
     public final int scrollSpeedDpPerSecond;
     public final boolean blockBackgroundScroll;
@@ -626,6 +641,70 @@ public final class DragShareSettings {
             int modernGlassOpacityPercent,
             int logLevel,
             int logDestination) {
+        this(
+                colorMode,
+                uiStyle,
+                edgeTriggerDp,
+                scrollSpeedDpPerSecond,
+                blockBackgroundScroll,
+                textSharingEnabled,
+                imageSharingEnabled,
+                simpleMenuPosition,
+                simpleMenuOpacityPercent,
+                simpleMenuCornerRadiusDp,
+                simpleMenuEdgeDistanceDp,
+                iconOpacityPercent,
+                closeMenuWhenPointerLeaves,
+                hiddenTargetKeys,
+                targetOrder,
+                contentCaptureMode,
+                accessibilityLandscapeRecognitionEnabled,
+                accessibilityBlacklistedPackages,
+                accessibilityLongPressTimeoutMillis,
+                accessibilityRecognitionSensitivityPercent,
+                preloadTextSegmenter,
+                modernBlurRadiusDp,
+                modernGlassOpacityPercent,
+                logLevel,
+                logDestination,
+                DEFAULT_PREVIEW_TRIGGER,
+                DEFAULT_PREVIEW_DISTANCE_DP,
+                DEFAULT_SKIP_EDITABLE_CONTROLS);
+    }
+
+    public DragShareSettings(
+            int colorMode,
+            int uiStyle,
+            int edgeTriggerDp,
+            int scrollSpeedDpPerSecond,
+            boolean blockBackgroundScroll,
+            boolean textSharingEnabled,
+            boolean imageSharingEnabled,
+            int simpleMenuPosition,
+            int simpleMenuOpacityPercent,
+            int simpleMenuCornerRadiusDp,
+            int simpleMenuEdgeDistanceDp,
+            int iconOpacityPercent,
+            boolean closeMenuWhenPointerLeaves,
+            Set<String> hiddenTargetKeys,
+            List<String> targetOrder,
+            int contentCaptureMode,
+            boolean accessibilityLandscapeRecognitionEnabled,
+            Set<String> accessibilityBlacklistedPackages,
+            int accessibilityLongPressTimeoutMillis,
+            int accessibilityRecognitionSensitivityPercent,
+            boolean preloadTextSegmenter,
+            int modernBlurRadiusDp,
+            int modernGlassOpacityPercent,
+            int logLevel,
+            int logDestination,
+            int previewTrigger,
+            int previewDistanceDp,
+            boolean skipEditableControls) {
+        this.previewTrigger = previewTrigger >= PREVIEW_IMMEDIATE && previewTrigger <= PREVIEW_TOWARD_MENU
+                ? previewTrigger : DEFAULT_PREVIEW_TRIGGER;
+        this.previewDistanceDp = clamp(previewDistanceDp, MIN_PREVIEW_DISTANCE_DP, MAX_PREVIEW_DISTANCE_DP);
+        this.skipEditableControls = skipEditableControls;
         this.colorMode = colorMode == COLOR_DARK ? COLOR_DARK : COLOR_LIGHT;
         this.contentCaptureMode = normalizeContentCaptureMode(contentCaptureMode);
         this.uiStyle = uiStyle == STYLE_SIMPLE
@@ -779,7 +858,10 @@ public final class DragShareSettings {
                         KEY_MODERN_GLASS_OPACITY,
                         DEFAULT_MODERN_GLASS_OPACITY_PERCENT),
                 preferences.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL),
-                preferences.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION));
+                preferences.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION),
+                preferences.getInt(KEY_PREVIEW_TRIGGER, DEFAULT_PREVIEW_TRIGGER),
+                preferences.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
+                preferences.getBoolean(KEY_SKIP_EDITABLE_CONTROLS, DEFAULT_SKIP_EDITABLE_CONTROLS));
     }
 
     public void saveLocal(Context context) {
@@ -791,6 +873,9 @@ public final class DragShareSettings {
                 .putInt(KEY_COLOR_MODE, colorMode)
                 .putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
                 .putInt(KEY_UI_STYLE, uiStyle)
+                .putInt(KEY_PREVIEW_TRIGGER, previewTrigger)
+                .putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
+                .putBoolean(KEY_SKIP_EDITABLE_CONTROLS, skipEditableControls)
                 .putInt(KEY_EDGE_TRIGGER_DP, edgeTriggerDp)
                 .putInt(KEY_SCROLL_SPEED, scrollSpeedDpPerSecond)
                 .putBoolean(KEY_BLOCK_BACKGROUND_SCROLL, blockBackgroundScroll)
@@ -853,6 +938,9 @@ public final class DragShareSettings {
         result.putInt(KEY_COLOR_MODE, colorMode);
         result.putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode);
         result.putInt(KEY_UI_STYLE, uiStyle);
+        result.putInt(KEY_PREVIEW_TRIGGER, previewTrigger);
+        result.putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp);
+        result.putBoolean(KEY_SKIP_EDITABLE_CONTROLS, skipEditableControls);
         result.putInt(KEY_EDGE_TRIGGER_DP, edgeTriggerDp);
         result.putInt(KEY_SCROLL_SPEED, scrollSpeedDpPerSecond);
         result.putBoolean(KEY_BLOCK_BACKGROUND_SCROLL, blockBackgroundScroll);
@@ -968,7 +1056,10 @@ public final class DragShareSettings {
                         KEY_MODERN_GLASS_OPACITY,
                         DEFAULT_MODERN_GLASS_OPACITY_PERCENT),
                 bundle.getInt(KEY_LOG_LEVEL, DEFAULT_LOG_LEVEL),
-                bundle.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION));
+                bundle.getInt(KEY_LOG_DESTINATION, DEFAULT_LOG_DESTINATION),
+                bundle.getInt(KEY_PREVIEW_TRIGGER, DEFAULT_PREVIEW_TRIGGER),
+                bundle.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
+                bundle.getBoolean(KEY_SKIP_EDITABLE_CONTROLS, DEFAULT_SKIP_EDITABLE_CONTROLS));
     }
 
     public boolean isSharingEnabled(boolean image) {

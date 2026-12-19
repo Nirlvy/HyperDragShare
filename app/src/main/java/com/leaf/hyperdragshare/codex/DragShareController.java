@@ -68,6 +68,7 @@ final class DragShareController {
     private static final int CIRCLE_EDGE_SOFT_DISTANCE_DP = 180;
     private static final long CIRCLE_EDGE_OPEN_DELAY_MS = 200L;
     private static final long DUPLICATE_EVENT_WINDOW_MS = 2;
+    private static final long FALLBACK_INACTIVITY_MS = 3000L;
     private static final float NEAR_HAND_TILT_THRESHOLD = 0.14f;
 
     private final Context context;
@@ -144,6 +145,12 @@ final class DragShareController {
     // startPick*Task can create Taplus' full-screen float view before this controller reaches
     // the main thread. Keep its window suppressed during that small handoff.
     private volatile boolean pendingPortalHostFloatWindowSuppression;
+    // One identity per physical contact. Updated on the input thread, even while the
+    // main thread is busy resolving the host's pick or attaching the previous UI.
+    private volatile Object rootContact;
+    private volatile PendingPreview pendingPreview;
+    private Object sessionContact;
+    private final Runnable expireFallbackPreview = this::cancelGestureOnMain;
     private volatile float lastObservedX = -1;
     private volatile float lastObservedY = -1;
     private volatile long lastObservedEventTime;
@@ -268,12 +275,20 @@ final class DragShareController {
         return active;
     }
 
+    Object rootContact() {
+        return rootContact;
+    }
+
+    boolean hasGesture() {
+        return active || pendingPreview != null;
+    }
+
     void reservePortalHostFloatWindowSuppression() {
         pendingPortalHostFloatWindowSuppression = true;
     }
 
     boolean shouldSuppressPortalHostFloatWindow() {
-        return active || pendingPortalHostFloatWindowSuppression;
+        return hasGesture() || pendingPortalHostFloatWindowSuppression;
     }
 
     void show(
@@ -281,10 +296,21 @@ final class DragShareController {
             float initialX,
             float initialY,
             DragShareSettings loadedSettings) {
+        show(content, initialX, initialY, loadedSettings, null);
+    }
+
+    void show(CapturedContent content, float initialX, float initialY,
+            DragShareSettings loadedSettings, Object contact) {
         if (content == null) {
             return;
         }
-        runOnMain(() -> showOnMain(content, initialX, initialY, loadedSettings));
+        runOnMain(() -> {
+            if (destroyed || (contact != null && contact != rootContact)) {
+                pendingPortalHostFloatWindowSuppression = false;
+                return;
+            }
+            showOnMain(content, initialX, initialY, loadedSettings, contact);
+        });
     }
 
     void cancelActiveSession() {
@@ -339,7 +365,28 @@ final class DragShareController {
         lastObservedX = x;
         lastObservedY = y;
         lastObservedEventTime = eventTime;
+        boolean portalRoot = "root".equals(source) && "portal".equals(windowPolicy.sourceName);
+        if (portalRoot && action == MotionEvent.ACTION_DOWN) {
+            rootContact = new Object();
+        }
+        Object contact = portalRoot ? rootContact : null;
+        if (portalRoot && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            rootContact = null;
+        }
         mainHandler.post(() -> {
+            if (destroyed) {
+                return;
+            }
+            if (portalRoot && action == MotionEvent.ACTION_DOWN) {
+                // Never attach a stale preview to a new finger, or use DOWN to start a drag.
+                if (hasGesture() && sessionContact != contact) {
+                    cancelGestureOnMain();
+                }
+                return;
+            }
+            if (sessionContact != null && contact != sessionContact) {
+                return;
+            }
             if (active && !inputSourceLogged) {
                 inputSourceLogged = true;
                 log("input source=" + source
@@ -350,17 +397,31 @@ final class DragShareController {
         });
     }
 
-    /** Called by a root-backed source after it has created an active drag session. */
-    void onRootDragSessionStarted() {
+    /** Account for motion during async capture without pilfering a stationary long press. */
+    void onRootDragSessionStarted(float x, float y) {
         runOnMain(() -> {
+            if (pendingPreview != null) {
+                tryStartPreview(x, y);
+            }
             if (active) {
                 startBackgroundBlockerIfEnabled();
+                handlePointerOnMain(x, y);
             }
         });
     }
 
+    private void refreshFallbackTimeout() {
+        // A fallback listener can register successfully but never send a final event.
+        mainHandler.removeCallbacks(expireFallbackPreview);
+        mainHandler.postDelayed(expireFallbackPreview, FALLBACK_INACTIVITY_MS);
+    }
+
     void finishFromControlEvent() {
         mainHandler.post(() -> {
+            if (sessionContact != null) {
+                return;
+            }
+            discardPendingPreview();
             if (!active) {
                 return;
             }
@@ -373,7 +434,10 @@ final class DragShareController {
     void onHostTaskCancelled() {
         // Give the queued 257/control callback a chance to finish the drag first.
         mainHandler.postDelayed(() -> {
-            if (active) {
+            if (sessionContact != null) {
+                return;
+            }
+            if (hasGesture()) {
                 cancelGestureOnMain();
             } else {
                 backgroundTouchBlocker.stop();
@@ -386,8 +450,11 @@ final class DragShareController {
 
     void destroy() {
         destroyed = true;
+        rootContact = null;
         pendingPortalHostFloatWindowSuppression = false;
         runOnMain(() -> {
+            mainHandler.removeCallbacks(expireFallbackPreview);
+            discardPendingPreview();
             active = false;
             if (session != null) {
                 session.cancelled = true;
@@ -403,12 +470,13 @@ final class DragShareController {
             CapturedContent payload,
             float requestedInitialX,
             float requestedInitialY,
-            DragShareSettings loadedSettings) {
+            DragShareSettings loadedSettings,
+            Object contact) {
         if (destroyed) {
             pendingPortalHostFloatWindowSuppression = false;
             return;
         }
-        if (active) {
+        if (hasGesture()) {
             pendingPortalHostFloatWindowSuppression = false;
             if (!duplicateStartLogged) {
                 duplicateStartLogged = true;
@@ -442,6 +510,34 @@ final class DragShareController {
             return;
         }
 
+        sessionContact = contact;
+        pendingPreview = new PendingPreview(payload, requestedInitialX, requestedInitialY);
+        pendingPortalHostFloatWindowSuppression = false;
+        if (contact == null && "portal".equals(windowPolicy.sourceName)) {
+            refreshFallbackTimeout();
+        }
+        if (settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE) {
+            tryStartPreview(requestedInitialX, requestedInitialY);
+        }
+    }
+
+    private void tryStartPreview(float x, float y) {
+        PendingPreview pending = pendingPreview;
+        if (pending == null || destroyed || (sessionContact != null && sessionContact != rootContact)) {
+            return;
+        }
+        if (settings.previewTrigger != DragShareSettings.PREVIEW_IMMEDIATE && !pending.hasPoint()) {
+            if (Float.isFinite(x) && Float.isFinite(y) && x >= 0f && y >= 0f) {
+                pending.startX = x;
+                pending.startY = y;
+            }
+            return;
+        }
+        if (!GestureMath.shouldStartPreview(settings, context.getResources().getDisplayMetrics().density,
+                pending.startX, pending.startY, x, y)) {
+            return;
+        }
+        CapturedContent payload = pending.payload;
         try {
             session = new Session(payload);
             refreshDisplayGeometry();
@@ -457,33 +553,34 @@ final class DragShareController {
                 windowManager.addView(previewView, previewParams);
             }
             active = true;
-            pendingPortalHostFloatWindowSuppression = false;
+            pendingPreview = null;
             registerNearHandSensorIfNeeded();
             traceAccessibility("overlay added kind=" + payload.kind);
         } catch (Throwable error) {
-            pendingPortalHostFloatWindowSuppression = false;
+            active = false;
+            session = null;
+            sessionContact = null;
+            mainHandler.removeCallbacks(expireFallbackPreview);
             log("unable to add preview overlay", error);
             traceAccessibility("overlay add failed=" + error.getClass().getSimpleName()
                     + ":" + String.valueOf(error.getMessage()));
             removeGestureViews();
+            discardPendingPreview();
             return;
         }
 
-        boolean hasRequestedInitialPoint = Float.isFinite(requestedInitialX)
-                && requestedInitialX >= 0f
-                && Float.isFinite(requestedInitialY)
-                && requestedInitialY >= 0f;
-        float initialX = Float.isFinite(requestedInitialX) && requestedInitialX >= 0f
-                ? requestedInitialX
+        float initialX = Float.isFinite(x) && x >= 0f
+                ? x
                 : screenWidth / 2f;
-        float initialY = Float.isFinite(requestedInitialY) && requestedInitialY >= 0f
-                ? requestedInitialY
+        float initialY = Float.isFinite(y) && y >= 0f
+                ? y
                 : Math.max(topInset + dp(80), screenHeight * 0.32f);
         lastX = initialX;
         lastY = initialY;
-        simpleMenuStartX = initialX;
-        simpleMenuStartY = initialY;
-        simpleMenuStartPointCaptured = hasRequestedInitialPoint;
+        // Count the first drag toward the menu as well. A fast swipe may already be at the edge.
+        simpleMenuStartX = pending.startX;
+        simpleMenuStartY = pending.startY;
+        simpleMenuStartPointCaptured = pending.hasPoint();
         updatePreviewPosition(initialX, initialY);
         updatePortalPullEffect(initialX, initialY);
         startPreviewEnterAnimation();
@@ -926,12 +1023,31 @@ final class DragShareController {
             long eventTime,
             String source,
             Runnable beforeFinish) {
+        if ("miui".equals(source) && hasGesture()) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                cancelGestureOnMain();
+                return;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                refreshFallbackTimeout();
+            }
+        }
+        if (pendingPreview != null) {
+            if (action == MotionEvent.ACTION_MOVE) {
+                tryStartPreview(x, y);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                discardPendingPreview();
+            }
+        }
         if (!active) {
+            if (beforeFinish != null) {
+                beforeFinish.run();
+            }
             return;
         }
         // Only pilfer once the authoritative root stream has produced an
         // event. The MIUI fallback cannot safely consume its synthetic cancel.
-        if ("root".equals(source)
+        if ("root".equals(source) && (sessionContact == null || sessionContact == rootContact)
                 && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE)) {
             startBackgroundBlockerIfEnabled();
         }
@@ -947,6 +1063,9 @@ final class DragShareController {
         if (action == MotionEvent.ACTION_CANCEL) {
             log("gesture cancelled source=" + source);
             cancelGestureOnMain();
+            if (beforeFinish != null) {
+                beforeFinish.run();
+            }
             return;
         }
         handlePointerOnMain(x, y);
@@ -1540,6 +1659,8 @@ final class DragShareController {
             log("background scroll lock skipped because root input was not active");
         }
         active = false;
+        sessionContact = null;
+        mainHandler.removeCallbacks(expireFallbackPreview);
         stopEdgeScroll();
         backgroundTouchBlocker.stop();
         if (afterDeactivate != null) {
@@ -1564,7 +1685,24 @@ final class DragShareController {
         removeGestureViews(true);
     }
 
+    private void discardPendingPreview() {
+        PendingPreview pending = pendingPreview;
+        if (pending == null) {
+            return;
+        }
+        mainHandler.removeCallbacks(expireFallbackPreview);
+        pendingPreview = null;
+        sessionContact = null;
+        CapturedContent content = pending.payload;
+        if (content.bitmapOwnedByDragShare && content.bitmap != null && !content.bitmap.isRecycled()) {
+            content.bitmap.recycle();
+        }
+    }
+
     private void cancelGestureOnMain() {
+        mainHandler.removeCallbacks(expireFallbackPreview);
+        discardPendingPreview();
+        sessionContact = null;
         if (!active) {
             return;
         }
@@ -2251,6 +2389,22 @@ final class DragShareController {
     private void traceAccessibility(String message) {
         if ("accessibility".equals(windowPolicy.sourceName)) {
             AccessibilityTrace.record(context, message);
+        }
+    }
+
+    private static final class PendingPreview {
+        final CapturedContent payload;
+        float startX;
+        float startY;
+
+        PendingPreview(CapturedContent payload, float startX, float startY) {
+            this.payload = payload;
+            this.startX = startX;
+            this.startY = startY;
+        }
+
+        boolean hasPoint() {
+            return Float.isFinite(startX) && Float.isFinite(startY) && startX >= 0f && startY >= 0f;
         }
     }
 

@@ -1,6 +1,8 @@
 package com.leaf.hyperdragshare.codex;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
@@ -16,6 +18,34 @@ import java.util.Arrays;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE)
 public final class AccessibilityNodeClassifierTest {
+    @Test
+    public void emptyEditorOrSliderBlocksUnderlyingContentOnlyInsideItsBounds() {
+        AccessibilityNodeSnapshot background = snapshot(new Rect(0, 0, 500, 500))
+                .className("android.widget.ImageView").build();
+        Rect control = new Rect(20, 20, 120, 60);
+        for (AccessibilityNodeSnapshot foreground : Arrays.asList(
+                snapshot(control).editable(true).build(),
+                snapshot(control).className("android.widget.EditText").build(),
+                snapshot(control).className("android.widget.SeekBar").build(),
+                snapshot(control).className("custom.RangeSlider").build())) {
+            assertTrue(AccessibilityNodeClassifier.isProtectedTouch(
+                    Arrays.asList(background, foreground), 30, 30, true));
+            assertFalse(AccessibilityNodeClassifier.isProtectedTouch(
+                    Arrays.asList(background, foreground), 30, 30, false));
+            assertFalse(AccessibilityNodeClassifier.isProtectedTouch(
+                    Arrays.asList(background, foreground), 30, 70, true));
+        }
+    }
+
+    @Test
+    public void passwordIsAlwaysProtectedButInvisibleControlsDoNotBlock() {
+        Rect rect = new Rect(0, 0, 200, 200);
+        assertTrue(AccessibilityNodeClassifier.isProtectedTouch(
+                Arrays.asList(snapshot(rect).password(true).build()), 10, 10, false));
+        assertFalse(AccessibilityNodeClassifier.isProtectedTouch(
+                Arrays.asList(snapshot(rect).visible(false).editable(true).build()), 10, 10, true));
+    }
+
     @Test
     public void textAndImageFollowDocumentedPriority() {
         AccessibilityNodeSnapshot text = snapshot(new Rect(0, 0, 200, 100))

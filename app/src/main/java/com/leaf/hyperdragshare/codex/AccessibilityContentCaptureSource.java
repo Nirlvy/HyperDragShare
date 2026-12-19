@@ -100,6 +100,10 @@ final class AccessibilityContentCaptureSource {
                         stableX,
                         stableY,
                         gestureId);
+                if (selection == AccessibilityCandidateSelector.Selection.BLOCKED) {
+                    mainHandler.post(() -> gestureDetector.captureFailed(gestureId));
+                    return;
+                }
                 if (selection == null || selection.candidate == null) {
                     service.trace("gesture=" + gestureId + " candidate missing retry=" + !retried);
                     if (!retried) {
@@ -125,7 +129,7 @@ final class AccessibilityContentCaptureSource {
                             candidate.text,
                             candidate.sourcePackage,
                             candidate.bounds);
-                    mainHandler.post(() -> showCapturedContent(gestureId, content));
+                    mainHandler.post(() -> showCapturedContent(gestureId, content, stableX, stableY));
                     return;
                 }
                 screenshotter.capture(gestureId, candidate.bounds, new AccessibilityScreenshotter.Callback() {
@@ -138,7 +142,8 @@ final class AccessibilityContentCaptureSource {
                                 candidate.sourcePackage,
                                 candidate.bounds,
                                 true);
-                        mainHandler.post(() -> showCapturedContent(completedGestureId, content));
+                        mainHandler.post(() -> showCapturedContent(
+                                completedGestureId, content, stableX, stableY));
                     }
 
                     @Override
@@ -159,24 +164,17 @@ final class AccessibilityContentCaptureSource {
         }
     }
 
-    private void showCapturedContent(long gestureId, CapturedContent content) {
+    private void showCapturedContent(long gestureId, CapturedContent content, float startX, float startY) {
         if (content == null || !service.isAccessibilityCaptureEnabled()
                 || !gestureDetector.beginDragging(gestureId)) {
             recycleIfOwned(content);
             return;
         }
         DragShareSettings settings = DragShareSettings.readLocal(service);
-        controller.show(
-                content,
-                gestureDetector.latestX(),
-                gestureDetector.latestY(),
-                settings);
-        // beginDragging() only succeeds while the physical root gesture is
-        // still down. Confirm that active root session synchronously so the
-        // lock cannot be queued behind its eventual ACTION_UP.
-        controller.onRootDragSessionStarted();
-        service.trace("gesture=" + gestureId + " controller show requested kind=" + content.kind);
-        DragShareLog.i(TAG, "gesture=" + gestureId + " controller shown kind=" + content.kind);
+        // The finger can reach the edge while the screenshot is in flight.
+        controller.show(content, startX, startY, settings);
+        controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY());
+        service.trace("gesture=" + gestureId + " content ready kind=" + content.kind);
     }
 
     private static void recycleIfOwned(CapturedContent content) {

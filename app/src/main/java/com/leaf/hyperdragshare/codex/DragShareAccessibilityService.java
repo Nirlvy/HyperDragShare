@@ -178,6 +178,11 @@ public final class DragShareAccessibilityService extends AccessibilityService {
                 List<AccessibilityNodeSnapshot> snapshots = snapshotTree(
                         windowRoot.root,
                         windowRoot.layer);
+                if (AccessibilityNodeClassifier.isProtectedTouch(
+                        snapshots, x, y, settings.skipEditableControls)) {
+                    trace("gesture=" + gestureId + " protected control");
+                    return AccessibilityCandidateSelector.Selection.BLOCKED;
+                }
                 int[] screen = screenSize();
                 AccessibilityNodeClassifier classifier = new AccessibilityNodeClassifier(
                         getResources().getDisplayMetrics().density,
@@ -441,8 +446,8 @@ public final class DragShareAccessibilityService extends AccessibilityService {
                 .packageName(asString(node.getPackageName()))
                 .className(className)
                 .viewId(node.getViewIdResourceName())
-                .text(asString(node.getText()))
-                .contentDescription(asString(node.getContentDescription()))
+                .text(node.isPassword() ? null : asString(node.getText()))
+                .contentDescription(node.isPassword() ? null : asString(node.getContentDescription()))
                 .visible(node.isVisibleToUser())
                 .editable(node.isEditable())
                 .password(node.isPassword())
