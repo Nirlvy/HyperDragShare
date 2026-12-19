@@ -9,7 +9,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本：`1.9.3`，`versionCode 88`。
+- 当前版本：`1.9.4`，`versionCode 89`。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -118,6 +118,11 @@
     退出码 255），`am startservice` 只作为第二次尝试；两条路都失败时不要再等上报超时。框架 binder 已经回答的检测项要立即填进卡片，
     不能让整张卡片等满握手超时。
 
+17. 传送门与无障碍共用小窗触发逻辑。默认从长按识别处移动 24 dp 才创建预览，等待期仍抑制传送门
+    原浮窗和重复识别，但不能锁背景、注册近手传感器、查询分享目标或暂存 PNG。UP/CANCEL 不可触发
+    新预览。冷启动接管已按下的手指时保留原起点，真实的新 DOWN 必须丢弃旧内容。暂停期间保留
+    激活检测与输入源，按截止时间恢复，不能读取新的无障碍内容。
+
 ## 代码地图
 
 - `DragShareModule.kt`：libxposed API 102 入口，限制注入包名并保证每个进程只安装一次 Hook。
@@ -175,7 +180,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-当前应有 106 个单元测试通过，APK 输出到
+当前应有 130 个单元测试通过，APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

@@ -10,6 +10,41 @@ internal object GestureMath {
 
     fun shouldShowMenu(pointerY: Float, triggerTop: Int): Boolean = pointerY >= triggerTop
 
+    fun shouldStartPreview(
+        settings: DragShareSettings,
+        density: Float,
+        startX: Float,
+        startY: Float,
+        x: Float,
+        y: Float,
+    ): Boolean {
+        if (settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE) return true
+        if (!density.isFinite() || density <= 0f || !startX.isFinite() || !startY.isFinite() ||
+            !x.isFinite() || !y.isFinite()
+        ) return false
+
+        val dx = abs(x - startX)
+        val dy = abs(y - startY)
+        val distance = settings.previewDistanceDp * density
+        if (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE) {
+            return dx * dx + dy * dy >= distance * distance
+        }
+        val position = if (settings.uiStyle == DragShareSettings.STYLE_PORTAL) {
+            DragShareSettings.SIMPLE_MENU_POSITION_BOTTOM
+        } else {
+            settings.simpleMenuPosition
+        }
+        // Near-hand sensing starts only once the preview is visible.
+        if (settings.uiStyle == DragShareSettings.STYLE_CIRCLE ||
+            position == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND
+        ) return dx >= distance && dx >= dy
+
+        val horizontal = position == DragShareSettings.SIMPLE_MENU_POSITION_LEFT ||
+            position == DragShareSettings.SIMPLE_MENU_POSITION_RIGHT
+        val onAxis = if (horizontal) dx >= dy else dy >= dx
+        return onAxis && hasMovedTowardMenu(position, startX, startY, x, y, distance)
+    }
+
     fun hasMovedTowardMenu(
         menuPosition: Int,
         startX: Float,

@@ -127,7 +127,8 @@ internal class TextSegmenter private constructor(context: Context) {
         }
 
         fun preloadIfEnabled(context: Context?) {
-            if (context == null || !DragShareSettings.readLocal(context).preloadTextSegmenter) {
+            val settings = DragShareSettings.readLocal(context)
+            if (context == null || !settings.textSharingEnabled || !settings.preloadTextSegmenter) {
                 return
             }
             preload(context)

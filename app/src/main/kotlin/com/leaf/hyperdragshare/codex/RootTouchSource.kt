@@ -78,6 +78,8 @@ internal class RootTouchSource(private val context: Context, private val listene
 
     fun isReady(): Boolean = ready
 
+    fun isAdoptedContact(): Boolean = parser.isAdoptedContact()
+
     private fun runLoop() {
         try {
             DragShareLog.d(TAG, "starting touchscreen discovery")

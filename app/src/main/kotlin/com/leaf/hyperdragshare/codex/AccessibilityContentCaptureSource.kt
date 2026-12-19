@@ -91,8 +91,10 @@ internal class AccessibilityContentCaptureSource(
                     gestureId,
                 )
                 if (selection == null || selection.candidate == null) {
-                    service.trace("gesture=" + gestureId + " candidate missing retry=" + !retried)
-                    if (!retried) {
+                    // A protected control is a final rejection, not a transient empty tree.
+                    val retry = selection == null && !retried
+                    service.trace("gesture=" + gestureId + " candidate missing retry=" + retry)
+                    if (retry) {
                         mainHandler.postDelayed(
                             { captureAt(gestureId, stableX, stableY, true) },
                             50L,
@@ -103,7 +105,7 @@ internal class AccessibilityContentCaptureSource(
                     return@execute
                 }
                 val settings = DragShareSettings.readLocal(service)
-                if (!settings.isAccessibilityCaptureMode() ||
+                if (!settings.isAccessibilityCaptureMode() || settings.isPaused() ||
                     !settings.isSharingEnabled(selection.isImage())
                 ) {
                     service.trace("gesture=" + gestureId + " sharing disabled")
@@ -118,7 +120,7 @@ internal class AccessibilityContentCaptureSource(
                         candidate.sourcePackage,
                         candidate.bounds,
                     )
-                    mainHandler.post { showCapturedContent(gestureId, content) }
+                    mainHandler.post { showCapturedContent(gestureId, content, stableX, stableY) }
                     return@execute
                 }
                 screenshotter.capture(
@@ -142,7 +144,9 @@ internal class AccessibilityContentCaptureSource(
                                 candidate.bounds,
                                 true,
                             )
-                            mainHandler.post { showCapturedContent(completedGestureId, content) }
+                            mainHandler.post {
+                                showCapturedContent(completedGestureId, content, stableX, stableY)
+                            }
                         }
 
                         override fun onFailure(completedGestureId: Long, error: Throwable?) {
@@ -169,37 +173,26 @@ internal class AccessibilityContentCaptureSource(
         }
     }
 
-    private fun showCapturedContent(gestureId: Long, content: CapturedContent?) {
+    private fun showCapturedContent(
+        gestureId: Long,
+        content: CapturedContent?,
+        stableX: Float,
+        stableY: Float,
+    ) {
         if (content == null || !service.isAccessibilityCaptureEnabled() ||
             !gestureDetector.beginDragging(gestureId)
         ) {
-            recycleIfOwned(content)
+            content?.recycleIfOwned()
             return
         }
         val settings = DragShareSettings.readLocal(service)
-        controller.show(
-            content,
-            gestureDetector.latestX(),
-            gestureDetector.latestY(),
-            settings,
-        )
-        // beginDragging() only succeeds while the physical root gesture is
-        // still down. Confirm that active root session synchronously so the
-        // lock cannot be queued behind its eventual ACTION_UP.
-        controller.onRootDragSessionStarted()
-        service.trace("gesture=" + gestureId + " controller show requested kind=" + content.kind)
-        DragShareLog.i(TAG, "gesture=" + gestureId + " controller shown kind=" + content.kind)
+        controller.show(content, stableX, stableY, settings) { gestureDetector.isDragging(gestureId) }
+        // Account for movement during classification without moving the original anchor.
+        controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY())
+        service.trace("gesture=" + gestureId + " content ready kind=" + content.kind)
     }
 
     companion object {
         private const val TAG = "DragShare/Accessibility"
-
-        private fun recycleIfOwned(content: CapturedContent?) {
-            if (content != null && content.bitmapOwnedByDragShare && content.bitmap != null &&
-                !content.bitmap.isRecycled
-            ) {
-                content.bitmap.recycle()
-            }
-        }
     }
 }

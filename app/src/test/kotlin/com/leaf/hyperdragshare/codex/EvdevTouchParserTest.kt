@@ -109,6 +109,25 @@ class EvdevTouchParserTest {
         assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), actions)
     }
 
+    @Test
+    fun firstFrameDistinguishesAMidPressTakeoverFromANewContact() {
+        val adopted = mutableListOf<Boolean>()
+        lateinit var parser: EvdevTouchParser
+        parser = EvdevTouchParser { action, _, _ ->
+            if (action == MotionEvent.ACTION_DOWN) adopted.add(parser.isAdoptedContact())
+        }
+        parser.adoptInProgressGesture()
+        moveTo(parser, 10, 20)
+        parser.cancel()
+        parser.adoptInProgressGesture()
+        pointerDown(parser, 0, 42, 10, 20)
+        parser.cancel()
+        parser.adoptInProgressGesture()
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        moveTo(parser, 10, 20)
+        assertEquals(listOf(true, false, false), adopted)
+    }
+
     private companion object {
         private fun moveTo(parser: EvdevTouchParser, x: Int, y: Int) {
             parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, x)

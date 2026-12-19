@@ -140,6 +140,7 @@ class DragShareAccessibilityService : AccessibilityService() {
     fun isAccessibilityCaptureEnabled(): Boolean {
         val settings = DragShareSettings.readLocal(this)
         return isAccessibilityRuntimeEnabled(settings) &&
+            !settings.isPaused() &&
             settings.isAccessibilityRecognitionEnabledForOrientation(
                 resources.configuration.orientation,
             )
@@ -168,6 +169,13 @@ class DragShareAccessibilityService : AccessibilityService() {
         for (windowRoot in roots) {
             try {
                 val snapshots = snapshotTree(windowRoot.root, windowRoot.layer)
+                if (AccessibilityCandidateSelector.isProtectedControl(
+                        snapshots, x, y, settings.accessibilitySkipEditableControls,
+                    )
+                ) {
+                    trace("gesture=" + gestureId + " skipped protected control")
+                    return AccessibilityCandidateSelector.Selection(null)
+                }
                 val screen = screenSize()
                 val classifier = AccessibilityNodeClassifier(
                     resources.displayMetrics.density,
@@ -426,8 +434,8 @@ class DragShareAccessibilityService : AccessibilityService() {
                 packageName = asString(node.packageName),
                 className = className,
                 viewId = node.viewIdResourceName,
-                text = asString(node.text),
-                contentDescription = asString(node.contentDescription),
+                text = if (node.isPassword) null else asString(node.text),
+                contentDescription = if (node.isPassword) null else asString(node.contentDescription),
                 visible = node.isVisibleToUser,
                 editable = node.isEditable,
                 password = node.isPassword,
@@ -466,6 +474,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 val settings = DragShareSettings.readLocal(
                     this@DragShareAccessibilityService,
                 )
+                if (settings.isPaused()) captureSource?.cancel()
                 if (runtimeStarted &&
                     (
                         settings.accessibilityLongPressTimeoutMillis !=

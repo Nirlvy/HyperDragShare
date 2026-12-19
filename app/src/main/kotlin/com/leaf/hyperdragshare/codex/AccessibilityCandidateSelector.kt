@@ -2,6 +2,21 @@ package com.leaf.hyperdragshare.codex
 
 /** Applies the documented editable/text/image selection priority at a point. */
 internal object AccessibilityCandidateSelector {
+    /** An editable field also shields its text children and the image behind it. */
+    fun isProtectedControl(
+        nodes: List<AccessibilityNodeSnapshot>,
+        x: Float,
+        y: Float,
+        skipControls: Boolean,
+    ): Boolean = nodes.any { node ->
+        val bounds = node.bounds
+        val name = node.className.orEmpty()
+        val control = node.editable || name.endsWith("EditText") || name.endsWith("SeekBar") ||
+            name.endsWith("Slider") || name.endsWith("RatingBar")
+        node.visible && (node.password || (skipControls && control)) &&
+            x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom
+    }
+
     fun select(buckets: AccessibilityNodeClassifier.Buckets?, x: Float, y: Float): Selection? {
         if (buckets == null) {
             return null

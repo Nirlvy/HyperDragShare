@@ -19,6 +19,10 @@ internal class CapturedContent private constructor(
 
     val sourceBounds: Rect? = if (sourceBounds == null) null else Rect(sourceBounds)
 
+    fun recycleIfOwned() {
+        if (bitmapOwnedByDragShare && bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+    }
+
     fun isImage(): Boolean = kind == Kind.IMAGE
 
     fun mimeType(): String = if (isImage()) "image/png" else "text/plain"

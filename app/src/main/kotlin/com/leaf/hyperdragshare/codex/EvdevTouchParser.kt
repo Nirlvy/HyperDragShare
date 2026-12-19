@@ -57,6 +57,11 @@ internal class EvdevTouchParser(private val listener: Listener) {
         adoptInProgress = true
     }
 
+    /** Queried synchronously by the frame callback to distinguish takeover from a new press. */
+    fun isAdoptedContact(): Boolean =
+        adoptInProgress && !buttonDownEdge && !sawTrackingStart &&
+            primarySlot >= 0 && trackingId[primarySlot] == ADOPTED_TRACKING_ID
+
     fun cancel() {
         if (gestureActive && lastX.isFinite() && lastY.isFinite()) {
             listener.onFrame(MotionEvent.ACTION_CANCEL, lastX, lastY)

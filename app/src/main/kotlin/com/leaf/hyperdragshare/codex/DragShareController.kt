@@ -252,24 +252,80 @@ internal class DragShareController(
 
     constructor(context: Context) : this(context, OverlayWindowPolicy.portal())
 
+    // A cold portal can attach halfway through a touch. Its initial token is valid until the
+    // first real boundary. Invalidate on the input thread, even while main is busy in an RPC.
+    private val portal = windowPolicy.sourceName == "portal"
+    @Volatile private var contact: Any? = Any()
+    @Volatile private var rootTracking = false
+    @Volatile private var pending: PendingPreview? = null
+    @Volatile private var portalPauseUntil = 0L
+    private var sessionContact: Any? = null
+    private val fallbackTimeout = Runnable {
+        if (!rootTracking) cancelGestureOnMain()
+    }
+
+    private class PendingPreview(
+        val payload: CapturedContent,
+        var x: Float,
+        var y: Float,
+        val stillDown: () -> Boolean,
+    ) {
+        fun hasAnchor() = x.isFinite() && y.isFinite() && x >= 0f && y >= 0f
+    }
+
+    fun currentContact(): Any? = contact
+
     fun isActive(): Boolean = active
+
+    fun hasGesture(): Boolean = pending != null || active
+
+    fun updatePortalPause(settings: DragShareSettings) {
+        portalPauseUntil = settings.pauseUntilMillis
+        if (settings.isPaused()) cancelActiveSession()
+    }
+
+    private fun portalPaused(): Boolean = DragShareSettings.isPauseActive(portalPauseUntil)
 
     fun reservePortalHostFloatWindowSuppression() {
         pendingPortalHostFloatWindowSuppression = true
     }
 
     fun shouldSuppressPortalHostFloatWindow(): Boolean =
-        active || pendingPortalHostFloatWindowSuppression
+        hasGesture() || pendingPortalHostFloatWindowSuppression || portalPaused()
+
     fun show(
         content: CapturedContent?,
         initialX: Float,
         initialY: Float,
         loadedSettings: DragShareSettings?,
+        expectedContact: Any? = contact,
+        stillDown: () -> Boolean = { true },
     ) {
         if (content == null) {
+            pendingPortalHostFloatWindowSuppression = false
             return
         }
-        runOnMain { showOnMain(content, initialX, initialY, loadedSettings) }
+        runOnMain {
+            val expired = portal && (expectedContact == null || expectedContact !== contact || portalPaused())
+            if (destroyed || expired || !stillDown()) {
+                pendingPortalHostFloatWindowSuppression = false
+                content.recycleIfOwned()
+                return@runOnMain
+            }
+            showOnMain(content, initialX, initialY, loadedSettings, expectedContact, stillDown)
+        }
+    }
+
+    private fun refreshFallbackTimeout() {
+        mainHandler.removeCallbacks(fallbackTimeout)
+        if (portal && !rootTracking) mainHandler.postDelayed(fallbackTimeout, 3_000L)
+    }
+
+    private fun discardPendingPreview() {
+        mainHandler.removeCallbacks(fallbackTimeout)
+        val waiting = pending
+        pending = null
+        waiting?.payload?.recycleIfOwned()
     }
 
     fun cancelActiveSession() {
@@ -300,35 +356,49 @@ internal class DragShareController(
         source: String?,
         beforeFinish: Runnable? = null,
     ) {
+        if (portal) {
+            rootTracking = source == "root"
+            if (action == MotionEvent.ACTION_DOWN) contact = Any()
+        }
+        val frameContact = contact
+        if (portal && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            contact = null
+        }
         lastObservedX = x
         lastObservedY = y
         lastObservedEventTime = eventTime
         mainHandler.post {
-            if (active) {
-                gestureSource = source
-                session?.pointerEvents = (session?.pointerEvents ?: 0) + 1
-                if (!inputSourceLogged) {
-                    inputSourceLogged = true
-                    log(
-                        "input source=" + source +
-                            " first=" + MotionEvent.actionToString(action),
-                    )
-                }
-            }
-            handleMotionOnMain(action, x, y, eventTime, source, beforeFinish)
+            handleMotionOnMain(action, x, y, eventTime, source, beforeFinish, frameContact)
         }
     }
-    /** Called by a root-backed source after it has created an active drag session. */
-    fun onRootDragSessionStarted() {
+
+    private fun recordPointer(action: Int, source: String?) {
+        gestureSource = source
+        session?.pointerEvents = (session?.pointerEvents ?: 0) + 1
+        if (!inputSourceLogged) {
+            inputSourceLogged = true
+            log(
+                "input source=" + source +
+                    " first=" + MotionEvent.actionToString(action),
+            )
+        }
+    }
+
+    fun onRootDragSessionStarted(x: Float, y: Float) {
         runOnMain {
+            tryStartPreview(x, y)
             if (active) {
                 startBackgroundBlockerIfEnabled()
+                handlePointerOnMain(x, y)
             }
         }
     }
 
     fun finishFromControlEvent() {
+        val finishedContact = contact
         mainHandler.post {
+            if (rootTracking || finishedContact !== sessionContact) return@post
+            discardPendingPreview()
             if (!active) {
                 return@post
             }
@@ -340,9 +410,11 @@ internal class DragShareController(
 
     fun onHostTaskCancelled() {
         // Give the queued 257/control callback a chance to finish the drag first.
+        val cancelledContact = contact
         mainHandler.postDelayed(
             {
-                if (active) {
+                if (portal && (cancelledContact !== contact || rootTracking)) return@postDelayed
+                if (hasGesture()) {
                     cancelGestureOnMain()
                 } else {
                     backgroundTouchBlocker.stop()
@@ -357,8 +429,11 @@ internal class DragShareController(
 
     fun destroy() {
         destroyed = true
+        contact = null
+        portalPauseUntil = 0L
         pendingPortalHostFloatWindowSuppression = false
         runOnMain {
+            discardPendingPreview()
             active = false
             session?.cancelled = true
             stopEdgeScroll()
@@ -373,12 +448,10 @@ internal class DragShareController(
         requestedInitialX: Float,
         requestedInitialY: Float,
         loadedSettings: DragShareSettings?,
+        expectedContact: Any?,
+        stillDown: () -> Boolean,
     ) {
-        if (destroyed) {
-            pendingPortalHostFloatWindowSuppression = false
-            return
-        }
-        if (active) {
+        if (hasGesture()) {
             pendingPortalHostFloatWindowSuppression = false
             if (!duplicateStartLogged) {
                 duplicateStartLogged = true
@@ -408,9 +481,40 @@ internal class DragShareController(
         discardPendingLaunch()
         removeGestureViews()
 
-        if (!settings.isSharingEnabled(payload.isImage())) {
+        if (settings.isPaused() || !settings.isSharingEnabled(payload.isImage())) {
+            payload.recycleIfOwned()
             pendingPortalHostFloatWindowSuppression = false
             log("sharing disabled kind=" + payload.kind)
+            return
+        }
+        sessionContact = expectedContact
+        pending = PendingPreview(payload, requestedInitialX, requestedInitialY, stillDown)
+        pendingPortalHostFloatWindowSuppression = false
+        refreshFallbackTimeout()
+        if (settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE) {
+            tryStartPreview(requestedInitialX, requestedInitialY)
+        }
+    }
+
+    private fun tryStartPreview(x: Float, y: Float) {
+        val waiting = pending ?: return
+        fun expired() = destroyed || !waiting.stillDown() ||
+            (portal && (sessionContact !== contact || portalPaused()))
+        if (expired()) return
+        if (settings.previewTrigger != DragShareSettings.PREVIEW_IMMEDIATE && !waiting.hasAnchor()) {
+            // No host coordinate on cold start. Establish an anchor, never use display center.
+            waiting.x = x
+            waiting.y = y
+            return
+        }
+        if (!GestureMath.shouldStartPreview(
+                settings, context.resources.displayMetrics.density, waiting.x, waiting.y, x, y,
+            )
+        ) return
+
+        val payload = waiting.payload
+        if (payload.bitmap?.isRecycled == true) {
+            discardPendingPreview()
             return
         }
         try {
@@ -418,6 +522,11 @@ internal class DragShareController(
             refreshDisplayGeometry()
             createPreview(payload)
             createGlow()
+            if (expired()) {
+                removeGestureViews()
+                discardPendingPreview()
+                return
+            }
             val glow = glowView
             val glowLayout = glowParams
             if (glow != null && glowLayout != null) {
@@ -431,11 +540,12 @@ internal class DragShareController(
                 windowManager.addView(previewView, previewParams)
             }
             active = true
-            pendingPortalHostFloatWindowSuppression = false
+            pending = null
             registerNearHandSensorIfNeeded()
             traceAccessibility("overlay added kind=" + payload.kind)
         } catch (error: Throwable) {
-            pendingPortalHostFloatWindowSuppression = false
+            active = false
+            discardPendingPreview()
             log("unable to add preview overlay", error)
             traceAccessibility(
                 "overlay add failed=" + error.javaClass.simpleName +
@@ -445,25 +555,15 @@ internal class DragShareController(
             return
         }
 
-        val hasRequestedInitialPoint = requestedInitialX.isFinite() &&
-            requestedInitialX >= 0f &&
-            requestedInitialY.isFinite() &&
-            requestedInitialY >= 0f
-        val initialX = if (requestedInitialX.isFinite() && requestedInitialX >= 0f) {
-            requestedInitialX
-        } else {
-            screenWidth / 2f
-        }
-        val initialY = if (requestedInitialY.isFinite() && requestedInitialY >= 0f) {
-            requestedInitialY
-        } else {
+        val initialX = if (x.isFinite() && x >= 0f) x else screenWidth / 2f
+        val initialY = if (y.isFinite() && y >= 0f) y else {
             Math.max((topInset + dp(80)).toFloat(), screenHeight * 0.32f)
         }
         lastX = initialX
         lastY = initialY
-        simpleMenuStartX = initialX
-        simpleMenuStartY = initialY
-        simpleMenuStartPointCaptured = hasRequestedInitialPoint
+        simpleMenuStartX = waiting.x
+        simpleMenuStartY = waiting.y
+        simpleMenuStartPointCaptured = waiting.hasAnchor()
         updatePreviewPosition(initialX, initialY)
         updatePortalPullEffect(initialX, initialY)
         startPreviewEnterAnimation()
@@ -1008,13 +1108,28 @@ internal class DragShareController(
         eventTime: Long,
         source: String?,
         beforeFinish: Runnable?,
+        frameContact: Any?,
     ) {
-        if (!active) {
+        if (destroyed) return
+        if (portal && hasGesture() && frameContact !== sessionContact) {
+            if (action == MotionEvent.ACTION_DOWN && sessionContact !== contact) cancelGestureOnMain()
             return
         }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            discardPendingPreview()
+            if (!active) {
+                if (action == MotionEvent.ACTION_UP) beforeFinish?.run()
+                return
+            }
+        } else if (action == MotionEvent.ACTION_MOVE && hasGesture()) {
+            if (portal && source != "root") refreshFallbackTimeout()
+            tryStartPreview(x, y)
+        }
+        if (!active) return
+        recordPointer(action, source)
         // Only pilfer once the authoritative root stream has produced an
         // event. The MIUI fallback cannot safely consume its synthetic cancel.
-        if ("root" == source &&
+        if ("root" == source && (!portal || frameContact === contact) &&
             (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE)
         ) {
             startBackgroundBlockerIfEnabled()
@@ -1718,6 +1833,7 @@ internal class DragShareController(
     }
 
     private fun cancelGestureOnMain() {
+        discardPendingPreview()
         if (!active) {
             return
         }

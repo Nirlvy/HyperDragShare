@@ -36,7 +36,20 @@ internal class DragShareSettings(
     logLevel: Int,
     logDestination: Int,
     sharedCopyLocation: Int,
+    previewTrigger: Int = PREVIEW_AFTER_MOVE,
+    previewDistanceDp: Int = DEFAULT_PREVIEW_DISTANCE_DP,
+    val accessibilitySkipEditableControls: Boolean = true,
+    val pauseUntilMillis: Long = 0L,
 ) {
+    val previewTrigger = when (previewTrigger) {
+        PREVIEW_IMMEDIATE, PREVIEW_TOWARD_MENU -> previewTrigger
+        else -> PREVIEW_AFTER_MOVE
+    }
+    val previewDistanceDp = previewDistanceDp.coerceIn(MIN_PREVIEW_DISTANCE_DP, MAX_PREVIEW_DISTANCE_DP)
+
+    fun isPaused(now: Long = System.currentTimeMillis()): Boolean =
+        isPauseActive(pauseUntilMillis, now)
+
     val colorMode: Int
 
     val contentCaptureMode: Int
@@ -698,6 +711,10 @@ internal class DragShareSettings(
             .putInt(KEY_LOG_LEVEL, logLevel)
             .putInt(KEY_LOG_DESTINATION, logDestination)
             .putInt(KEY_SHARED_COPY_LOCATION, sharedCopyLocation)
+            .putInt(KEY_PREVIEW_TRIGGER, previewTrigger)
+            .putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
+            .putBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, accessibilitySkipEditableControls)
+            .putLong(KEY_PAUSE_UNTIL_MILLIS, pauseUntilMillis)
             .apply()
         DragShareLog.configure(this)
         DragShareLog.i(
@@ -756,6 +773,10 @@ internal class DragShareSettings(
         result.putInt(KEY_LOG_LEVEL, logLevel)
         result.putInt(KEY_LOG_DESTINATION, logDestination)
         result.putInt(KEY_SHARED_COPY_LOCATION, sharedCopyLocation)
+        result.putInt(KEY_PREVIEW_TRIGGER, previewTrigger)
+        result.putInt(KEY_PREVIEW_DISTANCE_DP, previewDistanceDp)
+        result.putBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, accessibilitySkipEditableControls)
+        result.putLong(KEY_PAUSE_UNTIL_MILLIS, pauseUntilMillis)
         return result
     }
 
@@ -795,6 +816,17 @@ internal class DragShareSettings(
     fun isTargetVisible(key: String?): Boolean = key != null && !hiddenTargetKeys.contains(key)
 
     companion object {
+        const val PREVIEW_IMMEDIATE = 0
+        const val PREVIEW_AFTER_MOVE = 1
+        const val PREVIEW_TOWARD_MENU = 2
+        const val MIN_PREVIEW_DISTANCE_DP = 12
+        const val DEFAULT_PREVIEW_DISTANCE_DP = 24
+        const val MAX_PREVIEW_DISTANCE_DP = 64
+        const val PAUSE_DURATION_MILLIS = 15 * 60_000L
+
+        fun isPauseActive(until: Long, now: Long = System.currentTimeMillis()): Boolean =
+            until > now && until - now <= PAUSE_DURATION_MILLIS
+
         const val COLOR_LIGHT = 0
         const val COLOR_DARK = 1
 
@@ -949,6 +981,10 @@ internal class DragShareSettings(
             "accessibility_recognition_sensitivity_percent"
         private const val KEY_LOG_LEVEL = "log_level"
         private const val KEY_LOG_DESTINATION = "log_destination"
+        private const val KEY_PREVIEW_TRIGGER = "preview_trigger"
+        private const val KEY_PREVIEW_DISTANCE_DP = "preview_distance_dp"
+        private const val KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS = "accessibility_skip_editable_controls"
+        private const val KEY_PAUSE_UNTIL_MILLIS = "pause_until_millis"
         private const val KEY_SHARED_COPY_LOCATION = "shared_copy_location"
 
 
@@ -1068,6 +1104,10 @@ internal class DragShareSettings(
                     KEY_SHARED_COPY_LOCATION,
                     DEFAULT_SHARED_COPY_LOCATION,
                 ),
+                preferences.getInt(KEY_PREVIEW_TRIGGER, PREVIEW_AFTER_MOVE),
+                preferences.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
+                preferences.getBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, true),
+                preferences.getLong(KEY_PAUSE_UNTIL_MILLIS, 0L),
             )
         }
 
@@ -1187,6 +1227,10 @@ internal class DragShareSettings(
                     KEY_SHARED_COPY_LOCATION,
                     DEFAULT_SHARED_COPY_LOCATION,
                 ),
+                bundle.getInt(KEY_PREVIEW_TRIGGER, PREVIEW_AFTER_MOVE),
+                bundle.getInt(KEY_PREVIEW_DISTANCE_DP, DEFAULT_PREVIEW_DISTANCE_DP),
+                bundle.getBoolean(KEY_ACCESSIBILITY_SKIP_EDITABLE_CONTROLS, true),
+                bundle.getLong(KEY_PAUSE_UNTIL_MILLIS, 0L),
             )
         }
 

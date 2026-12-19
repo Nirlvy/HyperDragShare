@@ -268,6 +268,8 @@ internal object PortalHooks {
 
     private fun startFromPickTask(chain: Chain) {
         val service = chain.thisObject ?: return
+        val previous = controller
+        val contact = previous?.currentContact()
         if (!activationReported) {
             val context = (service as Context).applicationContext
             activationReported = reportPortalActivation(context)
@@ -277,8 +279,13 @@ internal object PortalHooks {
         if (!settings.isPortalCaptureMode()) {
             return
         }
-        applyPortalRuntime()
+        applyPortalRuntime(settings)
         val current = controller ?: return
+        if (previous != null && previous !== current) return
+        val expected = if (previous == null) current.currentContact() else contact
+        if (settings.isPaused() || current.hasGesture() || expected == null ||
+            current.currentContact() !== expected
+        ) return
         val content = PortalContentCaptureSource.capture(service) ?: return
         val point = PortalContentCaptureSource.initialPoint(
             service,
@@ -291,6 +298,7 @@ internal object PortalHooks {
             if (point == null) -1f else point.x,
             if (point == null) -1f else point.y,
             settings,
+            expected,
         )
     }
 
@@ -438,13 +446,13 @@ internal object PortalHooks {
     }
 
     @Synchronized
-    private fun applyPortalRuntime() {
+    private fun applyPortalRuntime(loadedSettings: DragShareSettings? = null) {
         val context = portalContext
         val classLoader = portalClassLoader
         if (context == null || classLoader == null) {
             return
         }
-        val settings = DragShareSettings.readFromProvider(context)
+        val settings = loadedSettings ?: DragShareSettings.readFromProvider(context)
         DragShareLog.configure(settings)
         DragShareLog.d(
             TAG,
@@ -456,7 +464,8 @@ internal object PortalHooks {
             stopPortalRuntime(true)
             return
         }
-        if (controller != null) {
+        controller?.let {
+            it.updatePortalPause(settings)
             return
         }
         rootAuthorityLogged = false
@@ -465,7 +474,9 @@ internal object PortalHooks {
         controlIgnoredLogged = false
         callbackShapeLogged = false
         clearDeferredHostCalls()
-        controller = DragShareController(context, OverlayWindowPolicy.portal())
+        controller = DragShareController(context, OverlayWindowPolicy.portal()).also {
+            it.updatePortalPause(settings)
+        }
         val source = MiuiMotionSource(
             classLoader,
             MiuiMotionSource.Listener { event -> dispatchMotion(event) },
@@ -557,8 +568,10 @@ internal object PortalHooks {
             DragShareLog.d(TAG, "root pointer action=" + MotionEvent.actionToString(action))
         }
         val current = controller
+        // When evdev opens mid-press its synthetic first DOWN belongs to the same finger.
+        val adopted = action == MotionEvent.ACTION_DOWN && rootTouchSource?.isAdoptedContact() == true
         current?.acceptPointerEvent(
-            action,
+            if (adopted) MotionEvent.ACTION_MOVE else action,
             x,
             y,
             eventTime,
@@ -570,7 +583,7 @@ internal object PortalHooks {
     private fun deferHostCallIfRootDragActive(chain: Chain, kind: String): Boolean {
         synchronized(DEFERRED_HOST_LOCK) {
             val current = controller
-            if (current == null || !current.isActive() || !hasLiveRootSource()) {
+            if (current == null || !current.hasGesture() || !hasLiveRootSource()) {
                 return false
             }
             for (existing in DEFERRED_HOST_CALLS) {

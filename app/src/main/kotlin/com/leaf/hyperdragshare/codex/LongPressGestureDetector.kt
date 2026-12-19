@@ -165,6 +165,10 @@ internal class LongPressGestureDetector(
         state == State.CAPTURING_CONTENT && gestureId == expectedGestureId
 
     @Synchronized
+    fun isDragging(expectedGestureId: Long): Boolean =
+        state == State.DRAGGING && gestureId == expectedGestureId
+
+    @Synchronized
     fun latestX(): Float = latestX
 
     @Synchronized
