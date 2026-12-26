@@ -38,7 +38,8 @@ internal object EdgeGesture {
             else -> height - bottomInset - y
         }
         val band = minOf(44f * density, width / 4f, height / 4f)
-        if (gap > band) return null
+        // The band begins inside the app content, not inside the status or navigation bar.
+        if (gap !in 0f..band) return null
         val horizontal = position == DragShareSettings.SIMPLE_MENU_POSITION_LEFT ||
             position == DragShareSettings.SIMPLE_MENU_POSITION_RIGHT
         val along = if (horizontal) abs(y - startY) else abs(x - startX)

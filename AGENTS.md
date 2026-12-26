@@ -5,6 +5,7 @@
 只可作为早期传送门内容抓取思路的参考，不代表可运行基线。
 
 如果文档内部分内容与实际工程不符，需实时修订文档。
+开工前读 [任务台账](docs/tasks.md)。修改触发手势前核对位移、停留、系统栏边界与释放后的失效行为，重跑 `EdgeGestureTest`、`PreviewTriggerTest` 和 `DragPreviewSessionTest`。
 
 ## 工程基线
 
