@@ -1,9 +1,10 @@
 # HyperDragShare 任务台账与版本流水
 
-当前为 [1.9.7 测试分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/drag-1.9.7)（versionCode 92），基于 [1.9.6](https://github.com/Nirlvy/HyperDragShare/commit/7ad18574f9cbda54a828568c57bc74ad36256841)。正式发布与真机验收分开记录。
+当前测试包来自 [1.9.7 测试分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/drag-1.9.7)（versionCode 92），基于 [1.9.6](https://github.com/Nirlvy/HyperDragShare/commit/7ad18574f9cbda54a828568c57bc74ad36256841)。正式发布与真机验收分开记录。
 
 ## 待做
 
+- HD-09 待真机验证 HD-08。在传送门模式下先点状态卡，确认运行中的传送门 PID 不变。暂停分享后连续点两次“重启传送门”，预期只重启一次，出现新 PID、重新显示注入状态且暂停时间不变。再验证传送门未运行时可启动、拒绝 Root 时提示授权且不停止进程。
 - HD-01 已实现通用横拖，待真机验证评论区是否能取到正文。2026-12-27 用户选择通用方案，应用名不参与识别逻辑。
 - HD-07 待真机回归 HD-04 至 HD-06。选一张包含中文和二维码的图片，检查只在明确落点后打开结果页，网页不会自行打开。自定义动作应在松手时用编码后的原文搜索。把两条文字和一张图存入暂存区，置顶其一，关闭重开后清空未固定项，确认仅保留置顶项。在未选择外部应用前不应写入相册。
 - HDS-02 待真机验证。顶部、底部只允许系统栏内侧的内容区域停留触发，验证两种来源与抬手。
@@ -16,6 +17,8 @@
 
 ## 已完成
 
+- HD-08 首页一键重启传送门已实现并通过本地验证，见未发布流水。按用户要求不发版。
+
 - HD-04 至 HD-06 已在 1.9.7 测试包实现并完成本地验证，真机事项见 HD-07。
 
 - [HDS-01](https://github.com/Nirlvy/HyperDragShare/commit/e3785162701ac6f31e767fd39b5375dfed116119) 系统栏不计入边缘停留，已同步代码和回归测试。
@@ -26,6 +29,13 @@
 ## 版本流水
 
 ### 未发布
+
+#### 快速重启传送门
+
+- 本版目标为 HD-08。仅手动触发，限制到当前用户的传送门，核实重启结果，保留当前版本号。
+- 实际改动为首页增加“重启传送门”。复用进程级检测管理器防止重复点击，确认 Root 与用户后只停止传送门，清除旧激活记录，依次尝试 Provider 和备用服务，检查新 PID 后按当前模式复查激活状态。
+- 目标结果为 HD-08 实现完成。状态卡沿用原检测行为，分享设置和暂停状态保留。HyperOS 实机验收见 HD-09。
+- 验证与交付为本地 testDebugUnitTest 199 项全部通过，含 6 项模拟命令回归，lintDebug 零错误、83 条警告、1 条提示，assembleDebug 成功。[独立开发分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/quick-restart-portal)沿用 1.9.7（92），未打标签、未发布，未做 CI 或真机验证。
 
 #### 2026-12-27 功能整合
 

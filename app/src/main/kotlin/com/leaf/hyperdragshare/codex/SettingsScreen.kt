@@ -55,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -453,7 +454,7 @@ private fun HomePage(
                     )
                 }
                 item(key = "pause-drag") {
-                    PauseDragCard(context, settings, persist)
+                    HomeActionsCard(context, settings, persist)
                 }
                 item(key = "activation-checks-title") {
                     SmallTitle(text = "检测项")
@@ -470,11 +471,12 @@ private fun HomePage(
 }
 
 @Composable
-private fun PauseDragCard(
+private fun HomeActionsCard(
     context: Context,
     settings: DragShareSettings,
     persist: (DragShareSettings) -> Unit,
 ) {
+    val restarting by ActivationMonitor.portalRestarting.collectAsState()
     val until = settings.pauseUntilMillis
     var paused by remember(until) { mutableStateOf(settings.isPaused()) }
     val owner = LocalView.current.context as? LifecycleOwner
@@ -504,6 +506,12 @@ private fun PauseDragCard(
                 val next = if (settings.isPaused(now)) 0L else now + DragShareSettings.PAUSE_DURATION_MILLIS
                 persist(copySettings(settings, pauseUntilMillis = next))
             },
+        )
+        ArrowPreference(
+            title = if (restarting) "正在重启传送门…" else "重启传送门",
+            summary = if (restarting) "正在确认传送门进程" else "更新模块或小窗卡住时使用，需要 Root 权限",
+            enabled = !restarting,
+            onClick = { ActivationMonitor.restartPortal(context) },
         )
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -184,6 +186,35 @@ internal object ActivationMonitor {
     private var detection: Job? = null
     private var detectedMode: Boolean? = null
 
+    private val restarting = MutableStateFlow(false)
+    val portalRestarting = restarting.asStateFlow()
+
+    /** Survives tab switches and Activity recreation. Never let a probe race the stop/start. */
+    fun restartPortal(context: Context) {
+        if (!restarting.compareAndSet(false, true)) return
+        val app = context.applicationContext ?: context
+        scope.launch {
+            try {
+                detection?.cancelAndJoin()
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        ModuleActivation.restartPortal(app)
+                    } catch (error: Exception) {
+                        DragShareLog.w(LOG_TAG, "portal restart failed", error)
+                        PortalRestartResult.Failed
+                    }
+                }
+                Toast.makeText(app, result.message, Toast.LENGTH_SHORT).show()
+                val accessibilityMode = DragShareSettings.readLocal(app).isAccessibilityCaptureMode()
+                detectedMode = accessibilityMode
+                if (!accessibilityMode) mutableSnapshot.value = ActivationSnapshot()
+                detection = scope.launch { runDetection(app, accessibilityMode, result) }
+            } finally {
+                restarting.value = false
+            }
+        }
+    }
+
     /** Detects once per mode; a probe that is already running or already finished is reused. */
     fun detect(context: Context, accessibilityMode: Boolean) {
         if (detectedMode == accessibilityMode) {
@@ -201,13 +232,18 @@ internal object ActivationMonitor {
     }
 
     private fun restart(context: Context, accessibilityMode: Boolean) {
+        if (restarting.value) return
         val appContext = context.applicationContext ?: context
         detection?.cancel()
         detectedMode = accessibilityMode
         detection = scope.launch { runDetection(appContext, accessibilityMode) }
     }
 
-    private suspend fun runDetection(context: Context, accessibilityMode: Boolean) {
+    private suspend fun runDetection(
+        context: Context,
+        accessibilityMode: Boolean,
+        manualRestart: PortalRestartResult? = null,
+    ) {
         val portalVersion = if (accessibilityMode) {
             null
         } else {
@@ -252,6 +288,11 @@ internal object ActivationMonitor {
             || previous.accessibilityMode != accessibilityMode
         if (showsCheckingCard) {
             publish(ActivationLevel.Checking)
+        }
+
+        if (manualRestart == PortalRestartResult.NoRoot) {
+            publish(ActivationLevel.Inactive, rootGranted = false)
+            return
         }
 
         // Forking `su` and waiting for the framework binder do not depend on each other, so
@@ -393,8 +434,10 @@ internal object ActivationMonitor {
             // The portal only carries the hook while one of its processes lives, so a stopped
             // portal is started over root instead of being reported as not injected.
             val mark = SystemClock.elapsedRealtime()
-            val portalReachable = withContext(Dispatchers.IO) {
-                ModuleActivation.requestPortalInjectionHandshake()
+            val portalReachable = when (manualRestart) {
+                null -> withContext(Dispatchers.IO) { ModuleActivation.requestPortalInjectionHandshake() }
+                PortalRestartResult.Started, PortalRestartResult.Restarted -> true
+                else -> false
             }
             handshakeMs = SystemClock.elapsedRealtime() - mark
             if (portalReachable) {

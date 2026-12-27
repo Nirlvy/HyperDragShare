@@ -113,7 +113,8 @@
     此约束不改变模块运行时为现代悬浮 View 使用原生局部背景模糊的实现。
 16. 激活检测状态属于进程级的 `ActivationMonitor`，不得放回可组合项的 `remember`：切换底栏页签
     或返回主页不得重新探测，只有 Activity 真正的 `ON_START`（需过滤注册时同步重放的那一次）、
-    内容获取方式变化或点击状态卡片才允许重新检测。等待传送门上报只能观察
+    内容获取方式变化、点击状态卡片或手动重启完成才允许重新检测。只有用户点击首页“重启传送门”时
+    才能停止当前用户的传送门，普通检测不得强停，回归测试见 `PortalRestartTest`。等待传送门上报只能观察
     `ModuleActivation.activationPreferences()` 的变更回调，不要改回轮询；冷启动传送门失败时用
     `pidof` 区分“传送门未运行”和“未注入”。冷启动传送门优先用 root 读它自己的
     `SwitchControlProvider`（`am startservice` 在传送门无进程时会被 HyperOS 的后台启动规则拒绝，
@@ -197,7 +198,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-当前应有 193 个单元测试通过，APK 输出到
+当前应有 199 个单元测试通过，APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

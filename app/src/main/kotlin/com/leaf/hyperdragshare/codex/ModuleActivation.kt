@@ -4,9 +4,21 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.core.content.edit
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+
+internal enum class PortalRestartResult(val message: String) {
+    Restarted("传送门已重启"),
+    Started("传送门已启动"),
+    Missing("未找到传送门"),
+    NoRoot("请先授予 HyperDragShare Root 权限"),
+    UserUnavailable("无法确认当前用户，未重启传送门"),
+    StopFailed("无法停止传送门，请检查 Root 权限"),
+    Unconfirmed("未检测到新的传送门进程，请检查传送门是否已启用"),
+    Failed("传送门重启失败，请稍后重试"),
+}
 
 /** Current-build injection handshake and root availability checks for the settings UI. */
 internal object ModuleActivation {
@@ -34,8 +46,8 @@ internal object ModuleActivation {
 
     /** A first grant has to wait for the root manager prompt, which outlives a command timeout. */
     private const val ROOT_PROBE_TIMEOUT_SECONDS = 12L
-    private const val PORTAL_SERVICE_COMMAND =
-        "am startservice --user current " +
+    private fun portalServiceCommand(user: Int? = null) =
+        "am startservice --user ${user ?: "current"} " +
             "-a miui.intent.action.TEXT_CONTENT_EXTENSION " +
             "-n com.miui.contentextension/" +
             "com.miui.contentextension.services.TextContentExtensionService"
@@ -251,18 +263,58 @@ internal object ModuleActivation {
      */
     fun requestPortalInjectionHandshake(): Boolean =
         runRootCommand(PORTAL_PROVIDER_COMMAND, COMMAND_TIMEOUT_SECONDS) ||
-            runRootCommand(PORTAL_SERVICE_COMMAND, COMMAND_TIMEOUT_SECONDS)
+            runRootCommand(portalServiceCommand(), COMMAND_TIMEOUT_SECONDS)
+
+    /** Manual action only. Detection, including cold starts, must never force-stop the host. */
+    fun restartPortal(
+        context: Context,
+        command: (String, Long) -> String? = ::runRootCommandOutput,
+    ): PortalRestartResult {
+        if (portalUid(context) == null) return PortalRestartResult.Missing
+        // Preserve the root result even when the user lookup fails.
+        val probe = command("id -u && (am get-current-user || echo unavailable)", ROOT_PROBE_TIMEOUT_SECONDS)
+            ?.trim()?.lines() ?: return PortalRestartResult.NoRoot
+        if (probe.firstOrNull()?.trim() != "0") return PortalRestartResult.NoRoot
+        // The content tool requires a numeric user. Resolve once for all three commands.
+        val user = probe.getOrNull(1)?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+            ?: return PortalRestartResult.UserUnavailable
+        fun run(value: String) = command(value, COMMAND_TIMEOUT_SECONDS)
+        fun pids(): List<Int> = parsePids(run(PORTAL_PROCESS_COMMAND))
+        val previous = pids()
+        if (run("am force-stop --user $user $PORTAL_PACKAGE") == null) {
+            return PortalRestartResult.StopFailed
+        }
+
+        // An old report cannot vouch for the process we are about to start. Keep the monotonic
+        // report sequence, and clear only the activation evidence (never the user's settings).
+        activationPreferences(context).edit {
+            remove(KEY_INJECTED_VERSION)
+            remove(KEY_LAST_REPORT_VERSION)
+            remove(KEY_LAST_REPORT_PID)
+            remove(KEY_PORTAL_ROOT_VERSION)
+            remove(KEY_PORTAL_ROOT_GRANTED)
+        }
+        fun newProcess() = pids().any { it !in previous }
+        // A provider may publish successfully even if its query fails, and a shell may exit
+        // successfully while the requested component never started. Verify the process itself.
+        run("$PORTAL_PROVIDER_COMMAND --user $user")
+        if (!newProcess()) {
+            run(portalServiceCommand(user))
+            if (!newProcess()) return PortalRestartResult.Unconfirmed
+        }
+        return if (previous.isEmpty()) PortalRestartResult.Started else PortalRestartResult.Restarted
+    }
 
     /** Whether a portal process is alive at all; only root may look at another app's processes. */
     fun isPortalRunning(): Boolean = portalPids().isNotEmpty()
 
     /** The live portal process ids, empty when the portal is not running or root refused. */
-    fun portalPids(): List<Int> {
-        val pids = runRootCommandOutput(PORTAL_PROCESS_COMMAND, COMMAND_TIMEOUT_SECONDS)
-            ?: return emptyList()
-        return pids.split(Regex("\\s+"))
-            .mapNotNull { it.trim().toIntOrNull() }
-    }
+    fun portalPids(): List<Int> =
+        parsePids(runRootCommandOutput(PORTAL_PROCESS_COMMAND, COMMAND_TIMEOUT_SECONDS))
+
+    private fun parsePids(output: String?): List<Int> = output.orEmpty().trim()
+        .split(Regex("\\s+"))
+        .mapNotNull { it.toIntOrNull()?.takeIf { pid -> pid > 0 } }
 
     /**
      * The process id of a portal that reported a build other than the running one, or null when
@@ -281,7 +333,7 @@ internal object ModuleActivation {
         return preferences.getInt(KEY_LAST_REPORT_PID, -1).takeIf { it > 0 }
     }
 
-    fun portalHandshakeCommand(): String = PORTAL_SERVICE_COMMAND
+    fun portalHandshakeCommand(): String = portalServiceCommand()
 
     fun portalSpawnCommand(): String = PORTAL_PROVIDER_COMMAND
 
