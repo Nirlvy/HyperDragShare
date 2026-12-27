@@ -512,7 +512,10 @@ internal class DragShareController(
         val rule = AppRule.resolve(settings, source)
         // Keep the host suppressed until UP, even if a per-app rule rejects this content.
         if (!rule.allows(waiting.payload.isImage())) return
-        trigger = rule.trigger(settings.previewTrigger)
+        // The accessibility source has already confirmed the short horizontal drag.
+        trigger = if (!portal && settings.quickDrag && rule != AppRule.EDGE) {
+            DragShareSettings.PREVIEW_IMMEDIATE
+        } else rule.trigger(settings.previewTrigger)
         waiting.ready = true
         if (trigger == DragShareSettings.PREVIEW_EDGE) refreshDisplayGeometry()
         val moved = waiting.moved
@@ -608,6 +611,8 @@ internal class DragShareController(
                     previewView?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 }
             }
+            // Do not wait for package icon loading before attempting to stop the original scroll.
+            if (!portal && settings.quickDrag) startBackgroundBlockerIfEnabled()
             registerNearHandSensorIfNeeded()
             traceAccessibility("overlay added kind=" + payload.kind)
         } catch (error: Throwable) {
@@ -656,7 +661,7 @@ internal class DragShareController(
             "preview shown kind=" + payload.kind +
                 " targets=" + shareTargets.size +
                 " style=" + settings.uiStyle +
-                " blockBackground=" + settings.blockBackgroundScroll +
+                " blockBackground=" + (settings.blockBackgroundScroll || settings.quickDrag) +
                 " chars=" + (payload.text?.length ?: 0) +
                 " image=" + describeBitmap(payload),
         )
@@ -709,10 +714,14 @@ internal class DragShareController(
             val queried = ShareTargetRepository.query(context, payload)
             val image = payload?.isImage() == true
             val ordered = ShareTargetRepository.applySettings(context, queried, settings, image)
-            val actions = if (settings.suggestions && !image) {
+            val custom = if (!image && !payload?.text.isNullOrBlank()) {
+                CustomActions.targets(context, settings.customActions, payload?.text.orEmpty())
+            } else emptyList()
+            val actions = if (settings.suggestions && !image && custom.size < 2) {
                 runCatching { SmartActions.targets(context, payload?.text) }.getOrDefault(emptyList())
             } else emptyList()
-            QuickMenu.arrange(context, ordered, settings, image, actions)
+            QuickMenu.arrange(context, ordered + DropTools.visible(context, settings, image),
+                settings, image, custom + actions)
         } catch (error: Throwable) {
             log("share target query failed", error)
             ArrayList()
@@ -1936,11 +1945,20 @@ internal class DragShareController(
         }
     }
     private fun launchShare(shareSession: Session, target: ShareTarget) {
-        if (target.key() == QuickMenu.MORE) {
+        val key = target.key().orEmpty()
+        if (key.startsWith(CustomActions.PREFIX)) {
+            val ok = runCatching {
+                CustomActions.launch(context, settings.customActions, key, shareSession.payload.text.orEmpty())
+            }.getOrDefault(false)
+            if (!ok) showToast("无法打开自定义动作")
+            shareSession.cancelled = true
+            return
+        }
+        if (key == QuickMenu.MORE || key in DropTools.keys) {
             try {
-                MoreTargets.open(context, shareSession.payload.text, shareSession.stagedUri)
+                MoreTargets.open(context, shareSession.payload.text, shareSession.stagedUri, key)
             } catch (_: Exception) {
-                showToast("无法打开更多应用")
+                showToast("无法打开" + target.label)
             }
             shareSession.cancelled = true
             return
@@ -2575,7 +2593,7 @@ internal class DragShareController(
     private fun isModernStyle(): Boolean = settings.uiStyle == DragShareSettings.STYLE_MODERN
 
     private fun startBackgroundBlockerIfEnabled() {
-        if (!settings.blockBackgroundScroll || backgroundBlockAttempted) {
+        if ((!settings.blockBackgroundScroll && !settings.quickDrag) || backgroundBlockAttempted) {
             return
         }
         backgroundBlockAttempted = true

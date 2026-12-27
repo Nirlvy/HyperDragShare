@@ -77,10 +77,14 @@ class DragShareAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var windowGeneration = 0
+    @Volatile
+    internal var sceneGeneration: Long = 0L
+        private set
     private var rootNotReadySince = 0L
     private var rootRestartCount = 0
     private var lastReportedRootReady = false
     private var runtimeStarted = false
+    private var runtimeQuickDrag = false
     private var runtimeLongPressTimeoutMillis = Int.MIN_VALUE
     private var runtimeRecognitionSensitivityPercent = Int.MIN_VALUE
     private var rootTouchSource: RootTouchSource? = null
@@ -113,6 +117,9 @@ class DragShareAccessibilityService : AccessibilityService() {
         val packageName = event.packageName
         foregroundPackage = if (packageName == null) null else packageName.toString()
         val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            sceneGeneration++
+        }
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
@@ -187,7 +194,13 @@ class DragShareAccessibilityService : AccessibilityService() {
                     screen[1],
                 )
                 val buckets = classifier.classify(snapshots)
-                val selection = AccessibilityCandidateSelector.select(buckets, x, y)
+                val selection = QuickDragRegion.select(
+                    AccessibilityCandidateSelector.select(buckets, x, y),
+                    snapshots, x, y, screen[0], screen[1], resources.displayMetrics.density, settings,
+                )
+                if (selection != null && selection.candidate == null) {
+                    return selection
+                }
                 DragShareLog.i(
                     TAG,
                     "gesture=" + gestureId +
@@ -231,6 +244,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         }
         val settings = DragShareSettings.readLocal(this)
         runtimeStarted = true
+        runtimeQuickDrag = settings.quickDrag
         runtimeLongPressTimeoutMillis = settings.accessibilityLongPressTimeoutMillis
         runtimeRecognitionSensitivityPercent = settings.accessibilityRecognitionSensitivityPercent
         rootNotReadySince = 0L
@@ -481,7 +495,8 @@ class DragShareAccessibilityService : AccessibilityService() {
                 if (settings.isPaused()) captureSource?.cancel()
                 if (runtimeStarted &&
                     (
-                        settings.accessibilityLongPressTimeoutMillis !=
+                        settings.quickDrag != runtimeQuickDrag ||
+                            settings.accessibilityLongPressTimeoutMillis !=
                             runtimeLongPressTimeoutMillis ||
                             settings.accessibilityRecognitionSensitivityPercent !=
                             runtimeRecognitionSensitivityPercent

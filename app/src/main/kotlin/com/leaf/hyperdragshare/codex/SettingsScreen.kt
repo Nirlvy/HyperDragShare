@@ -613,7 +613,20 @@ private fun SettingsPage(
             }
             item(key = "touch-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    OverlayDropdownPreference(
+                    SwitchPreference(
+                        title = "横拖优先",
+                        summary = if (settings.quickDrag)
+                            "按住约 0.25 秒随即横拖，继续按住留给原应用。横拖成功后尝试锁定页面，关闭恢复之前的设置"
+                        else "用无障碍提前取词，短暂停留后向左或向右拖动，适合评论区等自带长按菜单的页面",
+                        checked = settings.quickDrag,
+                        onCheckedChange = { enabled ->
+                            persist(copySettings(settings, quickDrag = enabled))
+                            if (enabled && !AccessibilityRuntimeStatus.isServiceEnabled(context)) {
+                                showAccessibilityDialog = true
+                            }
+                        },
+                    )
+                    if (!settings.quickDrag) OverlayDropdownPreference(
                         title = "小窗触发方式",
                         summary = when {
                             settings.previewTrigger == DragShareSettings.PREVIEW_EDGE ->
@@ -651,8 +664,8 @@ private fun SettingsPage(
                         checked = settings.hapticFeedback,
                         onCheckedChange = { persist(copySettings(settings, hapticFeedback = it)) },
                     )
-                    if (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ||
-                        settings.previewTrigger == DragShareSettings.PREVIEW_TOWARD_MENU
+                    if (!settings.quickDrag && (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ||
+                            settings.previewTrigger == DragShareSettings.PREVIEW_TOWARD_MENU)
                     ) {
                         SliderPreference(
                             title = "小窗触发距离",
@@ -670,7 +683,7 @@ private fun SettingsPage(
                             },
                         )
                     }
-                    if (settings.isAccessibilityCaptureMode()) {
+                    if (settings.isAccessibilityCaptureMode() && !settings.quickDrag) {
                         SliderPreference(
                             title = "长按时间",
                             summary = "按住超过设定时间后开始识别",
@@ -716,7 +729,7 @@ private fun SettingsPage(
                             },
                         )
                     }
-                    SwitchPreference(
+                    if (!settings.quickDrag) SwitchPreference(
                         title = "阻止背景滑动",
                         summary = "小窗出现后尝试锁定原页面，等待拖动时仍可正常操作",
                         checked = settings.blockBackgroundScroll,
@@ -745,7 +758,7 @@ private fun SettingsPage(
             }
             item(key = "content-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    OverlayDropdownPreference(
+                    if (!settings.quickDrag) OverlayDropdownPreference(
                         title = "内容获取方式",
                         summary = if (settings.isPortalCaptureMode()) {
                             "由传送门识别长按内容"
@@ -1089,6 +1102,16 @@ private fun SettingsPage(
                             onCheckedChange = { persist(copySettings(settings, suggestions = it)) },
                         )
                     }
+                    ArrowPreference(
+                        title = "跨应用暂存区",
+                        summary = "查看、置顶或分享拖入的图文，未置顶项目保留 7 天",
+                        onClick = { context.startActivity(Intent(context, ShelfActivity::class.java)) },
+                    )
+                    ArrowPreference(
+                        title = "自定义文字动作",
+                        summary = "用选中的文字搜索指定网站，可按关键词匹配",
+                        onClick = { context.startActivity(Intent(context, CustomActionsActivity::class.java)) },
+                    )
                     ArrowPreference(
                         title = "菜单可见性",
                         summary = "按应用分别控制每个分享入口",
@@ -2249,7 +2272,7 @@ private fun querySettingsTargets(context: Context): List<ShareTarget> {
         ShareTarget.copyImageToClipboard(ShareTargetRepository.loadCopyIcon(context)),
         ShareTarget.saveToLocal(ShareTargetRepository.loadSaveIcon(context)),
         ShareTarget.textSegmentation(ShareTargetRepository.loadTextSegmentationIcon(context)),
-    )
+    ) + DropTools.all(context)
 }
 
 private fun buildGroups(context: Context, targets: List<ShareTarget>): List<TargetGroup> {
@@ -2316,6 +2339,9 @@ private fun targetSummary(target: ShareTarget): String {
         target.isCopyImageToClipboard() -> "将图片复制到剪贴板"
         target.isSaveToLocal() -> "仅在图片分享菜单中显示"
         target.isTextSegmentation() -> "仅在文字分享菜单中显示"
+        target.key() == DropTools.SHELF -> "在模块内暂存文字或图片"
+        target.key() == DropTools.OCR -> "松手后在本机提取图片文字"
+        target.key() == DropTools.QR -> "松手后识别二维码，链接需手动打开"
         else -> {
         target.component?.let { component ->
             component.className
@@ -2388,7 +2414,7 @@ private fun copySettings(
     edgeTriggerDp: Int = current.edgeTriggerDp,
     scrollSpeedDp: Int = current.scrollSpeedDpPerSecond,
     blockBackgroundScroll: Boolean = current.blockBackgroundScroll,
-    contentCaptureMode: Int = current.contentCaptureMode,
+    contentCaptureMode: Int = current.normalCaptureMode,
     textSharingEnabled: Boolean = current.textSharingEnabled,
     imageSharingEnabled: Boolean = current.imageSharingEnabled,
     preloadTextSegmenter: Boolean = current.preloadTextSegmenter,
@@ -2427,6 +2453,7 @@ private fun copySettings(
     compactMenu: Boolean = current.compactMenu,
     hapticFeedback: Boolean = current.hapticFeedback,
     appRules: String = current.appRules,
+    quickDrag: Boolean = current.quickDrag,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -2470,6 +2497,8 @@ private fun copySettings(
     compactMenu,
     hapticFeedback,
     appRules,
+    quickDrag,
+    current.customActions,
 )
 
 @Suppress("DEPRECATION")

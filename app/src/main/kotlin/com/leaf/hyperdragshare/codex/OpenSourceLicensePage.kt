@@ -108,6 +108,14 @@ internal fun DragShareOpenSourceLicensePage(
                                 summary = "core-ktx、activity-compose、Compose UI/Foundation、Material Icons、Navigation 3 · Apache License 2.0",
                             )
                             BasicComponent(
+                                title = "ZXing Core",
+                                summary = "二维码识别 · Apache License 2.0",
+                            )
+                            BasicComponent(
+                                title = "Google ML Kit 文字识别",
+                                summary = "随包提供中文识别模型，在设备上处理。服务条款见 developers.google.com/ml-kit/terms",
+                            )
+                            BasicComponent(
                                 title = "AppIconLoader 与 Xposed API",
                                 summary = "appiconloader、编译期 Xposed API · Apache License 2.0",
                             )
@@ -148,7 +156,7 @@ internal fun DragShareOpenSourceLicensePage(
                     item(key = "apache-license") {
                         LicenseTextCard(
                             title = "Apache License 2.0",
-                            notices = "适用组件\nMiuix for Compose、AndroidX、Jetpack Compose、AppIconLoader、Xposed API",
+                            notices = "适用组件\nMiuix for Compose、AndroidX、Jetpack Compose、AppIconLoader、Xposed API、ZXing Core",
                             license = APACHE_LICENSE_2_0,
                             backdrop = cardBackdrop,
                             glassColors = glassColors,

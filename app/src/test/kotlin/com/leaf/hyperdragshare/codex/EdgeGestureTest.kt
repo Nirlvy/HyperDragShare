@@ -33,6 +33,20 @@ class EdgeGestureTest {
     }
 
     @Test
+    fun rejectsReservedStatusAndNavigationBarTouches() {
+        fun side(position: Int, y: Float) = EdgeGesture.side(
+            settings { putInt("simple_menu_position", position) },
+            1f, 360, 720, 24, 30, 180f, 350f, 180f, y,
+        )
+        val top = DragShareSettings.SIMPLE_MENU_POSITION_TOP
+        val bottom = DragShareSettings.SIMPLE_MENU_POSITION_BOTTOM
+        assertNull(side(top, 23f))
+        assertNull(side(bottom, 691f))
+        assertEquals(top, side(top, 24f))
+        assertEquals(bottom, side(bottom, 690f))
+    }
+
+    @Test
     fun resolvesCircleNearHandGlowAndModernEdges() {
         fun side(style: Int, pos: Int, x: Float, y: Float) = EdgeGesture.side(
             settings { putInt("ui_style", style); putInt("simple_menu_position", pos) },

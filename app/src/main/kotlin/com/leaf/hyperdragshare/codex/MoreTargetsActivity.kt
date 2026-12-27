@@ -24,11 +24,34 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal object DropTools {
+    const val SHELF = "builtin:shelf"
+    const val OCR = "builtin:ocr"
+    const val QR = "builtin:qr"
+    val keys = setOf(SHELF, OCR, QR)
+
+    fun all(context: Context): List<ShareTarget> = keys.map { target(context, it) }
+
+    fun visible(context: Context, prefs: DragShareSettings, image: Boolean): List<ShareTarget> =
+        keys.filter { (image || it == SHELF) && prefs.isTargetVisible(it) }.map { target(context, it) }
+
+    private fun target(context: Context, key: String): ShareTarget {
+        val (title, icon) = when (key) {
+            SHELF -> "存入暂存区" to "存"
+            OCR -> "提取文字" to "字"
+            QR -> "识别二维码" to "码"
+            else -> error("Unknown tool")
+        }
+        return ShareTarget.action(key, title, QuickMenu.badge(context, icon))
+    }
+}
+
 internal object MoreTargets {
     const val METHOD = "create_target_picker"
     private const val PICKER = "picker"
     private const val TEXT = "text"
     private const val IMAGE = "image"
+    private const val TOOL = "tool"
 
     fun create(context: Context, args: Bundle): Bundle {
         val text = args.getString(TEXT)
@@ -39,8 +62,25 @@ internal object MoreTargets {
             require(image.pathSegments.size == 2 && image.pathSegments.first() == "shared")
             require(ShareUriToken.parse(image.lastPathSegment) != null)
         }
-        val intent = Intent(context, MoreTargetsActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val key = args.getString(TOOL) ?: QuickMenu.MORE
+        val destination = when (key) {
+            QuickMenu.MORE -> MoreTargetsActivity::class.java
+            DropTools.SHELF -> ShelfActivity::class.java
+            DropTools.OCR, DropTools.QR -> {
+                require(image != null)
+                ScanActivity::class.java
+            }
+            else -> throw IllegalArgumentException("Unknown drop destination")
+        }
+        val intent = Intent(context, destination)
+            .apply {
+                when (key) {
+                    DropTools.SHELF -> putExtra(ShelfActivity.EXTRA_REQUEST_ID, java.util.UUID.randomUUID().toString())
+                    DropTools.OCR -> putExtra("scan_mode", "ocr")
+                    DropTools.QR -> putExtra("scan_mode", "qr")
+                }
+            }
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(Intent.EXTRA_TEXT, text)
             .putExtra(Intent.EXTRA_STREAM, image)
         val picker = PendingIntent.getActivity(
@@ -51,8 +91,12 @@ internal object MoreTargets {
     }
 
     @Suppress("DEPRECATION")
-    fun open(context: Context, text: String?, image: Uri?) {
-        val data = Bundle().apply { putString(TEXT, text); putParcelable(IMAGE, image) }
+    fun open(context: Context, text: String?, image: Uri?, key: String = QuickMenu.MORE) {
+        val data = Bundle().apply {
+            putString(TEXT, text)
+            putParcelable(IMAGE, image)
+            putString(TOOL, key)
+        }
         val reply = context.contentResolver.call(ImageStagingClient.BASE_URI, METHOD, null, data)
         val picker = requireNotNull(reply?.getParcelable(PICKER, PendingIntent::class.java))
         require(picker.creatorPackage == "com.leaf.hyperdragshare.codex")

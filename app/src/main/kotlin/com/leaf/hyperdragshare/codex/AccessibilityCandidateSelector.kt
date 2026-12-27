@@ -56,7 +56,7 @@ internal object AccessibilityCandidateSelector {
         return null
     }
 
-    class Selection(val candidate: AccessibilityCandidate?) {
+    class Selection(val candidate: AccessibilityCandidate?, val tryOcr: Boolean = false) {
         fun isImage(): Boolean =
             candidate != null && candidate.kind == AccessibilityCandidate.Kind.IMAGE_REGION
     }

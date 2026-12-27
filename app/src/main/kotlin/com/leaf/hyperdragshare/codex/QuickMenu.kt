@@ -72,9 +72,11 @@ internal object QuickMenu {
             select(key)
         }
         return buildList {
-            addAll(ordered.filter { it.isBuiltIn() })
+            // Keep previously pinned app positions stable as tools are added or hidden.
+            addAll(ordered.filter { it.isBuiltIn() && it.key() !in DropTools.keys })
             val displayed = chosen.values.map { decorate(context, it, settings) }
             addAll(displayed.take(pinnedCount))
+            addAll(ordered.filter { it.key() in DropTools.keys })
             addAll(actions.take(2))
             addAll(displayed.drop(pinnedCount))
             if (apps.size > chosen.size) {

@@ -1,5 +1,7 @@
 # HyperDragShare Agent Guide
 
+接手前查看[任务台账与版本流水](docs/tasks.md)。修改触发手势前核对位移、停留、系统栏边界与释放后的失效行为，重跑 `EdgeGestureTest`、`PreviewTriggerTest` 和 `DragPreviewSessionTest`。
+
 本文是后续自动化代理在本工程内工作的约束。当前源码和
 `docs/IMPLEMENTATION.md` 是实现事实来源；`E:\workspace\TaplusContentPreview`
 只可作为早期传送门内容抓取思路的参考，不代表可运行基线。
@@ -9,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本：`1.9.6`，`versionCode 91`。
+- 当前版本：`1.9.7`，`versionCode 92`。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -131,6 +133,11 @@
     “更多”选择器不对外导出。创建一次性 PendingIntent 和记录最近应用都要校验调用方 UID。
     图片在用户选定具体应用后才能按设置发布公共副本。
 
+20. 横拖优先只在无障碍模式生效，须同时确认长按与横向移动。不得因静止、竖滑或迟到回调启动截图、
+    识字、拖拽或背景锁。恢复原设置时保留原取词方式。相关测试见 `LongPressGestureDetectorTest`
+    和 `QuickDragTest`。暂存、扫码、自定义动作分别见 `ShelfStoreTest`、`LocalScannerTest`、
+    `ScanWebLinkTest` 和 `CustomActionsTest`。
+
 ## 代码地图
 
 - `QuickMenu.kt`、`TargetCache.kt`、`MoreTargetsActivity.kt` 和 `SmartActions.kt` 负责精简菜单、图标缓存、搜索选择器和文字操作建议。
@@ -190,7 +197,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-当前应有 158 个单元测试通过，APK 输出到
+当前应有 193 个单元测试通过，APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

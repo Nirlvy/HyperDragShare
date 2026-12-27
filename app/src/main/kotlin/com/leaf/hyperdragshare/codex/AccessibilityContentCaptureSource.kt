@@ -18,11 +18,17 @@ internal class AccessibilityContentCaptureSource(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gestureDetector: LongPressGestureDetector
+    private val quickDrag: Boolean
+    @Volatile private var sceneAtHold = 0L
+
+    private fun sameScene() = !quickDrag || service.sceneGeneration == sceneAtHold
 
     init {
         val configuration = ViewConfiguration.get(service)
         val settings = DragShareSettings.readLocal(service)
-        val tolerantTouchSlop = max(
+        quickDrag = settings.quickDrag
+        val density = service.resources.displayMetrics.density
+        val tolerantTouchSlop = if (settings.quickDrag) 8f * density else max(
             configuration.scaledTouchSlop * 2f,
             service.resources.displayMetrics.density * 16f,
         ) * settings.accessibilityTouchSlopMultiplier()
@@ -39,6 +45,7 @@ internal class AccessibilityContentCaptureSource(
 
                 override fun onLongPress(gestureId: Long, stableX: Float, stableY: Float) {
                     service.trace("gesture=" + gestureId + " long press accepted")
+                    sceneAtHold = service.sceneGeneration
                     captureAt(gestureId, stableX, stableY, false)
                 }
 
@@ -52,6 +59,7 @@ internal class AccessibilityContentCaptureSource(
                     controller.cancelActiveSession()
                 }
             },
+            horizontalDensity = density.takeIf { settings.quickDrag },
         )
     }
 
@@ -114,64 +122,95 @@ internal class AccessibilityContentCaptureSource(
                     return@execute
                 }
                 val candidate = selection.candidate
-                if (!selection.isImage()) {
-                    service.trace("gesture=" + gestureId + " text captured")
-                    val content = CapturedContent.text(
-                        candidate.text,
-                        candidate.sourcePackage,
-                        candidate.bounds,
-                    )
-                    mainHandler.post { showCapturedContent(gestureId, content, stableX, stableY) }
-                    return@execute
+                gestureDetector.afterIntent(gestureId) {
+                    mainHandler.post {
+                        if (gestureDetector.isCapturing(gestureId) && sameScene() && service.isAccessibilityCaptureEnabled()) {
+                            useCandidate(gestureId, stableX, stableY, candidate, selection.tryOcr)
+                        }
+                    }
                 }
-                screenshotter.capture(
-                    gestureId,
-                    candidate.bounds,
-                    object : AccessibilityScreenshotter.Callback {
-                        override fun onSuccess(completedGestureId: Long, bitmap: Bitmap?) {
-                            if (bitmap == null) {
-                                mainHandler.post {
-                                    gestureDetector.captureFailed(completedGestureId)
-                                }
-                                return
-                            }
-                            service.trace(
-                                "gesture=" + completedGestureId + " screenshot captured size=" +
-                                    bitmap.width + "x" + bitmap.height,
-                            )
-                            val content = CapturedContent.image(
-                                bitmap,
-                                candidate.sourcePackage,
-                                candidate.bounds,
-                                true,
-                            )
-                            mainHandler.post {
-                                showCapturedContent(completedGestureId, content, stableX, stableY)
-                            }
-                        }
-
-                        override fun onFailure(completedGestureId: Long, error: Throwable?) {
-                            mainHandler.post {
-                                DragShareLog.w(
-                                    TAG,
-                                    "gesture=" + completedGestureId + " image capture failed",
-                                    error,
-                                )
-                                service.trace(
-                                    "gesture=" + completedGestureId +
-                                        " screenshot failed=" +
-                                        (if (error == null) null else error.javaClass.simpleName),
-                                )
-                                gestureDetector.captureFailed(completedGestureId)
-                            }
-                        }
-                    },
-                )
             }
         } catch (error: RuntimeException) {
             DragShareLog.w(TAG, "gesture=" + gestureId + " classifier unavailable", error)
             mainHandler.post { gestureDetector.captureFailed(gestureId) }
         }
+    }
+
+    private fun useCandidate(
+        gestureId: Long,
+        stableX: Float,
+        stableY: Float,
+        candidate: AccessibilityCandidate,
+        tryOcr: Boolean,
+    ) {
+        if (candidate.kind == AccessibilityCandidate.Kind.TEXT) {
+            service.trace("gesture=" + gestureId + " text captured")
+            val content = CapturedContent.text(
+                candidate.text,
+                candidate.sourcePackage,
+                candidate.bounds,
+            )
+            showCapturedContent(gestureId, content, stableX, stableY)
+            return
+        }
+        screenshotter.capture(
+            gestureId,
+            candidate.bounds,
+            object : AccessibilityScreenshotter.Callback {
+                override fun onSuccess(completedGestureId: Long, bitmap: Bitmap?) {
+                    if (bitmap == null) {
+                        mainHandler.post {
+                            gestureDetector.captureFailed(completedGestureId)
+                        }
+                        return
+                    }
+                    service.trace(
+                        "gesture=" + completedGestureId + " screenshot captured size=" +
+                            bitmap.width + "x" + bitmap.height,
+                    )
+                    if (!gestureDetector.isCapturing(completedGestureId) || !sameScene()) {
+                        bitmap.recycle()
+                        return
+                    }
+                    // AccessibilityScreenshotter delivers the software crop on its worker.
+                    // Keep normal pictures as images. Empty recognition preserves the crop.
+                    if (tryOcr) {
+                        val value = runCatching { LocalScanner.recognize(bitmap) }.getOrNull()
+                        val text = CapturedContent.text(value, candidate.sourcePackage, candidate.bounds)
+                        if (text != null) {
+                            bitmap.recycle()
+                            mainHandler.post { showCapturedContent(completedGestureId, text, stableX, stableY) }
+                            return
+                        }
+                    }
+                    val content = CapturedContent.image(
+                        bitmap,
+                        candidate.sourcePackage,
+                        candidate.bounds,
+                        true,
+                    )
+                    mainHandler.post {
+                        showCapturedContent(completedGestureId, content, stableX, stableY)
+                    }
+                }
+
+                override fun onFailure(completedGestureId: Long, error: Throwable?) {
+                    mainHandler.post {
+                        DragShareLog.w(
+                            TAG,
+                            "gesture=" + completedGestureId + " image capture failed",
+                            error,
+                        )
+                        service.trace(
+                            "gesture=" + completedGestureId +
+                                " screenshot failed=" +
+                                (if (error == null) null else error.javaClass.simpleName),
+                        )
+                        gestureDetector.captureFailed(completedGestureId)
+                    }
+                }
+            },
+        )
     }
 
     private fun showCapturedContent(
@@ -180,13 +219,16 @@ internal class AccessibilityContentCaptureSource(
         stableX: Float,
         stableY: Float,
     ) {
-        if (content == null || !service.isAccessibilityCaptureEnabled() ||
+        val settings = DragShareSettings.readLocal(service)
+        if (content == null || !sameScene() || !service.isAccessibilityCaptureEnabled() ||
+            !settings.isSharingEnabled(content.isImage()) || settings.quickDrag != quickDrag ||
+            !AppRule.resolve(settings, content.sourcePackage).allows(content.isImage()) ||
+            settings.isAccessibilityPackageBlacklisted(content.sourcePackage) ||
             !gestureDetector.beginDragging(gestureId)
         ) {
             content?.recycleIfOwned()
             return
         }
-        val settings = DragShareSettings.readLocal(service)
         controller.show(content, stableX, stableY, settings) { gestureDetector.isDragging(gestureId) }
         // Account for movement during classification without moving the original anchor.
         controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY())

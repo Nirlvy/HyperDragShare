@@ -12,5 +12,6 @@ class DragShareApplication : Application() {
         XposedServiceStatus.register()
         DragShareDiagnostics.captureRuntimeOnce(this, "module application created", null)
         TextSegmenter.preloadIfEnabled(this)
+        ShelfWork.refreshCleanup(this)
     }
 }

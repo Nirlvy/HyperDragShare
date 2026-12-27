@@ -53,6 +53,8 @@ internal class DragShareSettings(
     val compactMenu: Boolean = true,
     val hapticFeedback: Boolean = true,
     val appRules: String = "",
+    val quickDrag: Boolean = false,
+    val customActions: String = "",
 ) {
     val previewTrigger = when (previewTrigger) {
         PREVIEW_IMMEDIATE, PREVIEW_TOWARD_MENU, PREVIEW_EDGE -> previewTrigger
@@ -77,6 +79,7 @@ internal class DragShareSettings(
 
     val colorMode: Int
 
+    val normalCaptureMode = normalizeContentCaptureMode(contentCaptureMode)
     val contentCaptureMode: Int
 
     val uiStyle: Int
@@ -130,7 +133,7 @@ internal class DragShareSettings(
     /** Full constructor including diagnostic logging configuration. */
     init {
         this.colorMode = if (colorMode == COLOR_DARK) COLOR_DARK else COLOR_LIGHT
-        this.contentCaptureMode = normalizeContentCaptureMode(contentCaptureMode)
+        this.contentCaptureMode = if (quickDrag) CONTENT_CAPTURE_ACCESSIBILITY else normalCaptureMode
         this.uiStyle = if (uiStyle == STYLE_SIMPLE ||
             uiStyle == STYLE_PORTAL ||
             uiStyle == STYLE_CIRCLE ||
@@ -694,7 +697,7 @@ internal class DragShareSettings(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_COLOR_MODE, colorMode)
-            .putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
+            .putInt(KEY_CONTENT_CAPTURE_MODE, normalCaptureMode)
             .putInt(KEY_UI_STYLE, uiStyle)
             .putInt(KEY_EDGE_TRIGGER_DP, edgeTriggerDp)
             .putInt(KEY_SCROLL_SPEED, scrollSpeedDpPerSecond)
@@ -751,6 +754,7 @@ internal class DragShareSettings(
             .putBoolean(KEY_COMPACT_MENU, compactMenu)
             .putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
             .putString(KEY_APP_RULES, appRules)
+            .putBoolean(KEY_QUICK_DRAG, quickDrag)
             .apply()
         DragShareLog.configure(this)
         DragShareLog.i(
@@ -763,7 +767,7 @@ internal class DragShareSettings(
     fun toBundle(): Bundle {
         val result = Bundle()
         result.putInt(KEY_COLOR_MODE, colorMode)
-        result.putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
+        result.putInt(KEY_CONTENT_CAPTURE_MODE, normalCaptureMode)
         result.putInt(KEY_UI_STYLE, uiStyle)
         result.putInt(KEY_EDGE_TRIGGER_DP, edgeTriggerDp)
         result.putInt(KEY_SCROLL_SPEED, scrollSpeedDpPerSecond)
@@ -825,6 +829,8 @@ internal class DragShareSettings(
         result.putBoolean(KEY_COMPACT_MENU, compactMenu)
         result.putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
         result.putString(KEY_APP_RULES, appRules)
+        result.putBoolean(KEY_QUICK_DRAG, quickDrag)
+        result.putString(KEY_CUSTOM_ACTIONS, customActions)
         return result
     }
 
@@ -846,6 +852,7 @@ internal class DragShareSettings(
             orientation != Configuration.ORIENTATION_LANDSCAPE
 
     fun resolveAccessibilityLongPressTimeoutMillis(systemTimeoutMillis: Int): Int {
+        if (quickDrag) return MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS
         if (accessibilityLongPressTimeoutMillis !=
             DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS
         ) {
@@ -1068,6 +1075,8 @@ internal class DragShareSettings(
         private const val KEY_COMPACT_MENU = "compact_menu"
         private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
         private const val KEY_APP_RULES = "app_rules"
+        private const val KEY_QUICK_DRAG = "quick_drag"
+        private const val KEY_CUSTOM_ACTIONS = "custom_actions"
         private const val KEY_SHARED_COPY_LOCATION = "shared_copy_location"
 
 
@@ -1203,6 +1212,8 @@ internal class DragShareSettings(
                 preferences.getBoolean(KEY_COMPACT_MENU, true),
                 preferences.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 preferences.getString(KEY_APP_RULES, "").orEmpty(),
+                preferences.getBoolean(KEY_QUICK_DRAG, false),
+                CustomActions.encoded(context),
             )
         }
 
@@ -1338,6 +1349,8 @@ internal class DragShareSettings(
                 bundle.getBoolean(KEY_COMPACT_MENU, true),
                 bundle.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 bundle.getString(KEY_APP_RULES, "").orEmpty(),
+                bundle.getBoolean(KEY_QUICK_DRAG, false),
+                bundle.getString(KEY_CUSTOM_ACTIONS, "").orEmpty(),
             )
         }
 
