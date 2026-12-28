@@ -50,7 +50,7 @@ class ShareImageProvider : ContentProvider() {
         }
         if (DragShareSettings.METHOD_GET_SETTINGS == method) {
             enforcePortalCaller()
-            return DragShareSettings.readLocal(contextOrThrow()).toBundle()
+            return DragShareSettings.readLocal(contextOrThrow()).toPortalBundle()
         }
         if (ImageStagingClient.METHOD_GRANT == method) {
             enforcePortalCaller()

@@ -85,6 +85,7 @@ class DragShareAccessibilityService : AccessibilityService() {
     private var lastReportedRootReady = false
     private var runtimeStarted = false
     private var runtimeQuickDrag = false
+    private var runtimeHoldDrag = false
     private var runtimeLongPressTimeoutMillis = Int.MIN_VALUE
     private var runtimeRecognitionSensitivityPercent = Int.MIN_VALUE
     private var rootTouchSource: RootTouchSource? = null
@@ -119,6 +120,9 @@ class DragShareAccessibilityService : AccessibilityService() {
         val type = event.eventType
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             sceneGeneration++
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                captureSource?.onWindowChanged(foregroundPackage)
+            }
         }
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -179,6 +183,9 @@ class DragShareAccessibilityService : AccessibilityService() {
                 if (AppRule.resolve(settings, source) == AppRule.OFF) {
                     return AccessibilityCandidateSelector.Selection(null)
                 }
+                if (settings.holdDrag && source.isNullOrBlank()) {
+                    return AccessibilityCandidateSelector.Selection(null)
+                }
                 val snapshots = snapshotTree(windowRoot.root, windowRoot.layer)
                 if (AccessibilityCandidateSelector.isProtectedControl(
                         snapshots, x, y, settings.accessibilitySkipEditableControls,
@@ -209,15 +216,14 @@ class DragShareAccessibilityService : AccessibilityService() {
                 )
                 if (selection != null) {
                     val candidate = selection.candidate
+                    if (settings.holdDrag && candidate?.sourcePackage != source) {
+                        return AccessibilityCandidateSelector.Selection(null)
+                    }
                     if (AccessibilityBlacklist.isBlocked(this, settings, candidate?.sourcePackage)) {
                         trace("gesture=" + gestureId + " candidate skipped blacklist")
                         continue
                     }
-                    trace(
-                        "gesture=" + gestureId + " selected=" +
-                            candidate?.kind +
-                            " bounds=" + candidate?.bounds?.flattenToString(),
-                    )
+                    trace("gesture=" + gestureId + " selected=" + candidate?.kind)
                     return selection
                 }
             } catch (error: Throwable) {
@@ -245,6 +251,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         val settings = DragShareSettings.readLocal(this)
         runtimeStarted = true
         runtimeQuickDrag = settings.quickDrag
+        runtimeHoldDrag = settings.holdDrag
         runtimeLongPressTimeoutMillis = settings.accessibilityLongPressTimeoutMillis
         runtimeRecognitionSensitivityPercent = settings.accessibilityRecognitionSensitivityPercent
         rootNotReadySince = 0L
@@ -261,7 +268,7 @@ class DragShareAccessibilityService : AccessibilityService() {
             OverlayWindowPolicy.accessibility(),
         )
         controller = activeController
-        val activeScreenshotter = AccessibilityScreenshotter(this, executor)
+        val activeScreenshotter = AccessibilityScreenshotter(this, executor, exactRegion = settings.holdDrag)
         screenshotter = activeScreenshotter
         val input = RootTouchSource(
             applicationContext,
@@ -279,7 +286,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         captureSource = AccessibilityContentCaptureSource(
             this,
             activeController,
-            input,
+            input::isReady,
             executor,
             activeScreenshotter,
         )
@@ -336,6 +343,8 @@ class DragShareAccessibilityService : AccessibilityService() {
         } catch (ignored: Throwable) {
             recycleNode(activeRoot)
         }
+        // Never sample a window behind a blocked, empty or unavailable foreground app.
+        if (settings.holdDrag) return result
         var windows: List<AccessibilityWindowInfo?>?
         try {
             windows = getWindows()
@@ -495,7 +504,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 if (settings.isPaused()) captureSource?.cancel()
                 if (runtimeStarted &&
                     (
-                        settings.quickDrag != runtimeQuickDrag ||
+                        settings.quickDrag != runtimeQuickDrag || settings.holdDrag != runtimeHoldDrag ||
                             settings.accessibilityLongPressTimeoutMillis !=
                             runtimeLongPressTimeoutMillis ||
                             settings.accessibilityRecognitionSensitivityPercent !=

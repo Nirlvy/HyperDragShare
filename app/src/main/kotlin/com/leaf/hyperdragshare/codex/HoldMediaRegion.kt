@@ -1,0 +1,131 @@
+package com.leaf.hyperdragshare.codex
+
+import android.graphics.Rect
+
+internal object HoldMediaRegion {
+    private val mediaLabel = Regex(
+        """^(?:image|photo|picture|(?:embedded\s+)?video|图片|图像|照片|视频)(?:$|[\s:：,，.。;；(（—-])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val mediaId = Regex(
+        """(?:^|_)(?:(?:media|image|photo|video)_(?:preview|thumbnail|player|surface|view)|(?:post|media|content)_(?:image|photo|video))$""",
+    )
+
+    fun select(
+        selection: AccessibilityCandidateSelector.Selection?,
+        nodes: List<AccessibilityNodeSnapshot>,
+        x: Float,
+        y: Float,
+        width: Int,
+        height: Int,
+        density: Float,
+        settings: DragShareSettings,
+    ): AccessibilityCandidateSelector.Selection? {
+        if (selection != null && selection.candidate == null) return selection
+        val screen = Rect(0, 0, width, height)
+        if (!screen.hits(x, y) || AccessibilityCandidateSelector.isProtectedControl(
+                nodes, x, y, settings.accessibilitySkipEditableControls,
+            )
+        ) return AccessibilityCandidateSelector.Selection(null)
+
+        val hits = nodes.filter { it.visible && it.bounds.hits(x, y) }
+        val screenArea = screen.area()
+        val media = hits.mapNotNull { node ->
+            val bounds = Rect(node.bounds)
+            if (!bounds.intersect(screen)) return@mapNotNull null
+            val evidence = node.mediaEvidence(bounds, density, screenArea) ?: return@mapNotNull null
+            Region(node, bounds, evidence)
+        }
+        if (media.isEmpty()) {
+            val candidate = selection?.candidate
+            if (candidate?.kind != AccessibilityCandidate.Kind.TEXT && hits.any { it.isControl() }) {
+                return AccessibilityCandidateSelector.Selection(null)
+            }
+            return selection?.takeUnless {
+                candidate != null && (candidate.strongImage || !candidate.bounds.hits(x, y))
+            }
+        }
+
+        val localMedia = media.filter { region ->
+            val minSize = region.evidence.minSizeDp * density
+            !region.node.packageName.isNullOrBlank() && region.bounds.area() < screenArea * 0.8 &&
+                region.bounds.width() >= minSize && region.bounds.height() >= minSize
+        }.minWithOrNull(
+            compareBy<Region> { it.evidence == Evidence.LONG_CLICKABLE_LEAF }
+                .thenBy { it.bounds.area() }.thenByDescending { it.node.depth },
+        )
+
+        // An enclosing card can expose a merged caption. Look for the separate text or
+        // control actually under the finger before using the media region.
+        val mediaArea = localMedia?.bounds?.area() ?: media.minOf { it.bounds.area() }
+        val mediaNodes = media.mapTo(HashSet()) { it.node }
+        val foreground = hits.filter {
+            it.bounds.area() < mediaArea && it !in mediaNodes &&
+                (it.leaf || it.isControl() || it.className.orEmpty().endsWith("TextView"))
+        }
+        val text = AccessibilityCandidateSelector.select(
+            AccessibilityNodeClassifier(density, width, height).classify(foreground), x, y,
+        )
+        if (text?.candidate?.kind == AccessibilityCandidate.Kind.TEXT) return text
+        if (localMedia == null || foreground.any { it.isControl() }) {
+            return AccessibilityCandidateSelector.Selection(null)
+        }
+
+        val (node, bounds) = localMedia
+        val source = if (bounds == node.bounds) node else AccessibilityNodeSnapshot(
+            bounds = bounds,
+            packageName = node.packageName,
+            leaf = node.leaf,
+            insideWebView = node.insideWebView,
+            depth = node.depth,
+            traversalOrder = node.traversalOrder,
+        )
+        return AccessibilityCandidateSelector.Selection(
+            AccessibilityCandidate(AccessibilityCandidate.Kind.IMAGE_REGION, source, null, true),
+        )
+    }
+
+    private fun AccessibilityNodeSnapshot.mediaEvidence(bounds: Rect, density: Float, screenArea: Long): Evidence? {
+        if (password || isControl()) return null
+        val name = className.orEmpty().substringAfterLast('.')
+        if (name == "Image" || name.endsWith("ImageView") || name.endsWith("VideoView") ||
+            name.endsWith("TextureView") || name.endsWith("SurfaceView")
+        ) return Evidence.ROLE
+        val card = name == "View" || name == "ViewGroup" ||
+            name.endsWith("Layout") || name.endsWith("CardView")
+        if (card && (leaf || text.isNullOrBlank()) && (
+                mediaLabel.containsMatchIn(contentDescription.orEmpty().trimStart()) ||
+                    mediaId.containsMatchIn(viewId.orEmpty().substringAfterLast('/'))
+                )
+        ) return Evidence.LABEL_OR_ID
+
+        // A self-drawn media leaf can expose only its hit box and long-click action.
+        val shortSide = minOf(bounds.width(), bounds.height())
+        val longSide = maxOf(bounds.width(), bounds.height())
+        if (name == "View" && leaf && longClickable && text.isNullOrBlank() &&
+            contentDescription.isNullOrBlank() && shortSide >= Evidence.LONG_CLICKABLE_LEAF.minSizeDp * density &&
+            longSide <= shortSide * 2f && bounds.area() < screenArea / 2
+        ) return Evidence.LONG_CLICKABLE_LEAF
+        return null
+    }
+
+    private fun AccessibilityNodeSnapshot.isControl(): Boolean {
+        val name = className.orEmpty()
+        return editable || name.endsWith("EditText") || name.endsWith("Button") ||
+            name.endsWith("Switch") || name.endsWith("CheckBox") || name.endsWith("SeekBar") ||
+            name.endsWith("Slider") || name.endsWith("RatingBar") || name.endsWith("Spinner")
+    }
+
+    private fun Rect.hits(x: Float, y: Float): Boolean =
+        x >= left && x < right && y >= top && y < bottom
+
+    private fun Rect.area(): Long = width().toLong() * height()
+
+    private enum class Evidence(val minSizeDp: Float) {
+        ROLE(20f),
+        LABEL_OR_ID(44f),
+        LONG_CLICKABLE_LEAF(80f),
+    }
+
+    private data class Region(val node: AccessibilityNodeSnapshot, val bounds: Rect, val evidence: Evidence)
+}

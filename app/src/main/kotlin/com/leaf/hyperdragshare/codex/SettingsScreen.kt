@@ -621,20 +621,36 @@ private fun SettingsPage(
             }
             item(key = "touch-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    SwitchPreference(
-                        title = "横拖优先",
-                        summary = if (settings.quickDrag)
-                            "按住约 0.25 秒随即横拖，继续按住留给原应用。横拖成功后尝试锁定页面，关闭恢复之前的设置"
-                        else "用无障碍提前取词，短暂停留后向左或向右拖动，适合评论区等自带长按菜单的页面",
-                        checked = settings.quickDrag,
-                        onCheckedChange = { enabled ->
-                            persist(copySettings(settings, quickDrag = enabled))
-                            if (enabled && !AccessibilityRuntimeStatus.isServiceEnabled(context)) {
+                    OverlayDropdownPreference(
+                        title = "拖动方式",
+                        summary = when {
+                            settings.holdDrag ->
+                                "用无障碍暂存按下处的文字或局部画面，视频只取一帧。弹出菜单也别松手，按满 3 秒后拖动小窗"
+                            settings.quickDrag ->
+                                "按住约 0.25 秒随即向左或向右拖动，继续按住留给原应用"
+                            else -> "使用下方的小窗触发设置"
+                        },
+                        items = listOf("常规", "横拖优先", "长按 3 秒拖动"),
+                        selectedIndex = when {
+                            settings.holdDrag -> 2
+                            settings.quickDrag -> 1
+                            else -> 0
+                        },
+                        onSelectedIndexChange = { selected ->
+                            val next = copySettings(
+                                settings,
+                                quickDrag = selected == 1,
+                                holdDrag = selected == 2,
+                            )
+                            persist(next)
+                            if (next.usesDragOverride &&
+                                !AccessibilityRuntimeStatus.isServiceEnabled(context)
+                            ) {
                                 showAccessibilityDialog = true
                             }
                         },
                     )
-                    if (!settings.quickDrag) OverlayDropdownPreference(
+                    if (!settings.usesDragOverride) OverlayDropdownPreference(
                         title = "小窗触发方式",
                         summary = when {
                             settings.previewTrigger == DragShareSettings.PREVIEW_EDGE ->
@@ -672,7 +688,8 @@ private fun SettingsPage(
                         checked = settings.hapticFeedback,
                         onCheckedChange = { persist(copySettings(settings, hapticFeedback = it)) },
                     )
-                    if (!settings.quickDrag && (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ||
+                    if (!settings.usesDragOverride &&
+                        (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ||
                             settings.previewTrigger == DragShareSettings.PREVIEW_TOWARD_MENU)
                     ) {
                         SliderPreference(
@@ -691,7 +708,7 @@ private fun SettingsPage(
                             },
                         )
                     }
-                    if (settings.isAccessibilityCaptureMode() && !settings.quickDrag) {
+                    if (settings.isAccessibilityCaptureMode() && !settings.usesDragOverride) {
                         SliderPreference(
                             title = "长按时间",
                             summary = "按住超过设定时间后开始识别",
@@ -737,7 +754,7 @@ private fun SettingsPage(
                             },
                         )
                     }
-                    if (!settings.quickDrag) SwitchPreference(
+                    if (!settings.usesDragOverride) SwitchPreference(
                         title = "阻止背景滑动",
                         summary = "小窗出现后尝试锁定原页面，等待拖动时仍可正常操作",
                         checked = settings.blockBackgroundScroll,
@@ -766,7 +783,7 @@ private fun SettingsPage(
             }
             item(key = "content-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    if (!settings.quickDrag) OverlayDropdownPreference(
+                    if (!settings.usesDragOverride) OverlayDropdownPreference(
                         title = "内容获取方式",
                         summary = if (settings.isPortalCaptureMode()) {
                             "由传送门识别长按内容"
@@ -2462,6 +2479,7 @@ private fun copySettings(
     hapticFeedback: Boolean = current.hapticFeedback,
     appRules: String = current.appRules,
     quickDrag: Boolean = current.quickDrag,
+    holdDrag: Boolean = current.holdDrag,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -2505,8 +2523,9 @@ private fun copySettings(
     compactMenu,
     hapticFeedback,
     appRules,
-    quickDrag,
-    current.customActions,
+    quickDrag = quickDrag,
+    customActions = current.customActions,
+    holdDrag = holdDrag,
 )
 
 @Suppress("DEPRECATION")

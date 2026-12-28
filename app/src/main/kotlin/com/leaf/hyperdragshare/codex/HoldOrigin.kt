@@ -1,0 +1,29 @@
+package com.leaf.hyperdragshare.codex
+
+/**
+ * Only a result obtained before the native menu may survive that window change.
+ * The time limit bounds work on slow trees. The detector owns the frozen payload.
+ */
+internal class HoldOrigin(
+    val id: Long,
+    private val downAt: Long,
+    private val sceneAtDown: Long,
+) {
+    @Volatile private var source: String? = null
+
+    fun canSample(gesture: Long, scene: Long, now: Long): Boolean =
+        gesture == id && scene == sceneAtDown && source == null && now - downAt in 0..SAMPLE_LIMIT_MS
+
+    // Called on the main thread, in order with window events.
+    fun freeze(gesture: Long, scene: Long, now: Long, pkg: String?): Boolean {
+        if (pkg.isNullOrBlank() || !canSample(gesture, scene, now)) return false
+        source = pkg
+        return true
+    }
+
+    fun leftSource(pkg: String?): Boolean = !pkg.isNullOrBlank() && source != null && source != pkg
+
+    companion object {
+        private const val SAMPLE_LIMIT_MS = 750L
+    }
+}

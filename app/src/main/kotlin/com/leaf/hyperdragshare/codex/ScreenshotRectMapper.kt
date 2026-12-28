@@ -16,6 +16,7 @@ internal object ScreenshotRectMapper {
         bitmapWidth: Int,
         bitmapHeight: Int,
         expansionPixels: Int,
+        insideOnly: Boolean = false,
     ): Rect? {
         if (source == null || displayWidth <= 0 || displayHeight <= 0
             || bitmapWidth <= 0 || bitmapHeight <= 0
@@ -35,9 +36,14 @@ internal object ScreenshotRectMapper {
             return null
         }
         val expanded = Rect(source)
-        val edge = max(0, expansionPixels)
+        val edge = if (insideOnly) 0 else max(0, expansionPixels)
         expanded.inset(-edge, -edge)
-        val result = Rect(
+        val result = if (insideOnly) Rect(
+            ceil(expanded.left * scaleX).toInt(),
+            ceil(expanded.top * scaleY).toInt(),
+            floor(expanded.right * scaleX).toInt(),
+            floor(expanded.bottom * scaleY).toInt(),
+        ) else Rect(
             floor(expanded.left * scaleX).toInt(),
             floor(expanded.top * scaleY).toInt(),
             ceil(expanded.right * scaleX).toInt(),

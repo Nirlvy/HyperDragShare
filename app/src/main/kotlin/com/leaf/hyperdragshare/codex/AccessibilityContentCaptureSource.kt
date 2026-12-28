@@ -3,6 +3,7 @@ package com.leaf.hyperdragshare.codex
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import java.util.concurrent.ExecutorService
@@ -12,26 +13,41 @@ import kotlin.math.max
 internal class AccessibilityContentCaptureSource(
     private val service: DragShareAccessibilityService,
     private val controller: DragShareController,
-    private val rootTouchSource: RootTouchSource?,
+    private val inputReady: () -> Boolean,
     private val classifierExecutor: ExecutorService,
-    private val screenshotter: AccessibilityScreenshotter,
+    private val screenshotter: RegionCapture,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gestureDetector: LongPressGestureDetector
     private val quickDrag: Boolean
+    private val holdDrag: Boolean
+    @Volatile private var origin: HoldOrigin? = null
     @Volatile private var sceneAtHold = 0L
 
     private fun sameScene() = !quickDrag || service.sceneGeneration == sceneAtHold
+
+    private fun canSample(id: Long): Boolean = !holdDrag ||
+        origin?.canSample(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
+
+    fun onWindowChanged(pkg: String?) {
+        val held = origin ?: return
+        if (held.leftSource(pkg)) gestureDetector.cancelCapture(held.id)
+    }
 
     init {
         val configuration = ViewConfiguration.get(service)
         val settings = DragShareSettings.readLocal(service)
         quickDrag = settings.quickDrag
+        holdDrag = settings.holdDrag
         val density = service.resources.displayMetrics.density
-        val tolerantTouchSlop = if (settings.quickDrag) 8f * density else max(
-            configuration.scaledTouchSlop * 2f,
-            service.resources.displayMetrics.density * 16f,
-        ) * settings.accessibilityTouchSlopMultiplier()
+        val tolerantTouchSlop = when {
+            quickDrag -> 8f * density
+            holdDrag -> 10f * density
+            else -> max(
+                configuration.scaledTouchSlop * 2f,
+                density * 16f,
+            ) * settings.accessibilityTouchSlopMultiplier()
+        }
         gestureDetector = LongPressGestureDetector(
             settings.resolveAccessibilityLongPressTimeoutMillis(
                 ViewConfiguration.getLongPressTimeout(),
@@ -40,8 +56,11 @@ internal class AccessibilityContentCaptureSource(
             object : LongPressGestureDetector.Callback {
                 override fun isLongPressAllowed(): Boolean =
                     service.isAccessibilityCaptureEnabled() &&
-                        rootTouchSource != null &&
-                        rootTouchSource.isReady()
+                        inputReady()
+
+                override fun onPressStarted(gestureId: Long, downAt: Long) {
+                    if (holdDrag) origin = HoldOrigin(gestureId, downAt, service.sceneGeneration)
+                }
 
                 override fun onLongPress(gestureId: Long, stableX: Float, stableY: Float) {
                     service.trace("gesture=" + gestureId + " long press accepted")
@@ -54,12 +73,14 @@ internal class AccessibilityContentCaptureSource(
                 }
 
                 override fun onGestureCancelled(gestureId: Long) {
+                    origin = null
                     service.trace("gesture=" + gestureId + " cancelled")
                     screenshotter.cancelAll()
                     controller.cancelActiveSession()
                 }
             },
-            horizontalDensity = density.takeIf { settings.quickDrag },
+            horizontalDensity = density.takeIf { quickDrag },
+            holdDrag = holdDrag,
         )
     }
 
@@ -90,7 +111,9 @@ internal class AccessibilityContentCaptureSource(
     private fun captureAt(gestureId: Long, stableX: Float, stableY: Float, retried: Boolean) {
         try {
             classifierExecutor.execute {
-                if (!gestureDetector.isCapturing(gestureId)) {
+                if (!gestureDetector.isCapturing(gestureId)) return@execute
+                if (!canSample(gestureId)) {
+                    gestureDetector.captureFailed(gestureId)
                     return@execute
                 }
                 val selection = service.selectCandidateAt(
@@ -100,7 +123,7 @@ internal class AccessibilityContentCaptureSource(
                 )
                 if (selection == null || selection.candidate == null) {
                     // A protected control is a final rejection, not a transient empty tree.
-                    val retry = selection == null && !retried
+                    val retry = selection == null && !retried && canSample(gestureId)
                     service.trace("gesture=" + gestureId + " candidate missing retry=" + retry)
                     if (retry) {
                         mainHandler.postDelayed(
@@ -114,6 +137,7 @@ internal class AccessibilityContentCaptureSource(
                 }
                 val settings = DragShareSettings.readLocal(service)
                 if (!settings.isAccessibilityCaptureMode() || settings.isPaused() ||
+                    settings.holdDrag != holdDrag || settings.quickDrag != quickDrag ||
                     !settings.isSharingEnabled(selection.isImage()) ||
                     !AppRule.resolve(settings, selection.candidate.sourcePackage).allows(selection.isImage())
                 ) {
@@ -122,13 +146,19 @@ internal class AccessibilityContentCaptureSource(
                     return@execute
                 }
                 val candidate = selection.candidate
-                gestureDetector.afterIntent(gestureId) {
+                val collect = Runnable {
                     mainHandler.post {
-                        if (gestureDetector.isCapturing(gestureId) && sameScene() && service.isAccessibilityCaptureEnabled()) {
+                        if (gestureDetector.isCapturing(gestureId) && sameScene() && canSample(gestureId) &&
+                            service.isAccessibilityCaptureEnabled()
+                        ) {
                             useCandidate(gestureId, stableX, stableY, candidate, selection.tryOcr)
+                        } else {
+                            gestureDetector.captureFailed(gestureId)
                         }
                     }
                 }
+                // A horizontal pull gates capture. A long hold gates presentation of an early capture.
+                if (holdDrag) collect.run() else gestureDetector.afterIntent(gestureId, work = collect)
             }
         } catch (error: RuntimeException) {
             DragShareLog.w(TAG, "gesture=" + gestureId + " classifier unavailable", error)
@@ -150,13 +180,13 @@ internal class AccessibilityContentCaptureSource(
                 candidate.sourcePackage,
                 candidate.bounds,
             )
-            showCapturedContent(gestureId, content, stableX, stableY)
+            deliver(gestureId, content, stableX, stableY, false)
             return
         }
         screenshotter.capture(
             gestureId,
             candidate.bounds,
-            object : AccessibilityScreenshotter.Callback {
+            object : RegionCapture.Callback {
                 override fun onSuccess(completedGestureId: Long, bitmap: Bitmap?) {
                     if (bitmap == null) {
                         mainHandler.post {
@@ -172,26 +202,13 @@ internal class AccessibilityContentCaptureSource(
                         bitmap.recycle()
                         return
                     }
-                    // AccessibilityScreenshotter delivers the software crop on its worker.
-                    // Keep normal pictures as images. Empty recognition preserves the crop.
-                    if (tryOcr) {
-                        val value = runCatching { LocalScanner.recognize(bitmap) }.getOrNull()
-                        val text = CapturedContent.text(value, candidate.sourcePackage, candidate.bounds)
-                        if (text != null) {
-                            bitmap.recycle()
-                            mainHandler.post { showCapturedContent(completedGestureId, text, stableX, stableY) }
-                            return
-                        }
-                    }
                     val content = CapturedContent.image(
                         bitmap,
                         candidate.sourcePackage,
                         candidate.bounds,
                         true,
                     )
-                    mainHandler.post {
-                        showCapturedContent(completedGestureId, content, stableX, stableY)
-                    }
+                    mainHandler.post { deliver(completedGestureId, content, stableX, stableY, tryOcr) }
                 }
 
                 override fun onFailure(completedGestureId: Long, error: Throwable?) {
@@ -213,6 +230,68 @@ internal class AccessibilityContentCaptureSource(
         )
     }
 
+    private fun deliver(id: Long, content: CapturedContent?, x: Float, y: Float, tryOcr: Boolean) {
+        if (content == null || !gestureDetector.isCapturing(id) || !sameScene()) {
+            content?.recycleIfOwned()
+            gestureDetector.captureFailed(id)
+            return
+        }
+        if (holdDrag) {
+            val frozen = origin?.freeze(
+                id, service.sceneGeneration, SystemClock.uptimeMillis(), content.sourcePackage,
+            ) == true
+            if (!frozen) {
+                content.recycleIfOwned()
+                gestureDetector.captureFailed(id)
+                return
+            }
+            service.trace("gesture=$id original content retained kind=${content.kind}")
+            gestureDetector.afterIntent(id, onDiscard = content::recycleIfOwned) {
+                mainHandler.post { present(id, content, x, y, tryOcr) }
+            }
+        } else {
+            present(id, content, x, y, tryOcr)
+        }
+    }
+
+    // No OCR, staging, overlay, haptic feedback or background lock before intent is confirmed.
+    private fun present(id: Long, content: CapturedContent, x: Float, y: Float, tryOcr: Boolean) {
+        val bitmap = content.bitmap
+        if (!tryOcr || bitmap == null) {
+            showCapturedContent(id, content, x, y)
+            return
+        }
+        val settings = DragShareSettings.readLocal(service)
+        if (!gestureDetector.isCapturing(id) || !service.isAccessibilityCaptureEnabled() ||
+            !settings.imageSharingEnabled || settings.isAccessibilityPackageBlacklisted(content.sourcePackage) ||
+            !AppRule.resolve(settings, content.sourcePackage).allows(true)
+        ) {
+            content.recycleIfOwned()
+            return
+        }
+        if (!settings.textSharingEnabled || !settings.isTargetVisible(DropTools.OCR) ||
+            AppRule.resolve(settings, content.sourcePackage) != AppRule.INHERIT
+        ) {
+            showCapturedContent(id, content, x, y)
+            return
+        }
+        try {
+            classifierExecutor.execute {
+                if (!gestureDetector.isCapturing(id) || !sameScene()) {
+                    content.recycleIfOwned()
+                    return@execute
+                }
+                val value = runCatching { LocalScanner.recognize(bitmap) }.getOrNull()
+                val text = CapturedContent.text(value, content.sourcePackage, content.sourceBounds)
+                if (text != null) content.recycleIfOwned()
+                mainHandler.post { showCapturedContent(id, text ?: content, x, y) }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            content.recycleIfOwned()
+            gestureDetector.captureFailed(id)
+        }
+    }
+
     private fun showCapturedContent(
         gestureId: Long,
         content: CapturedContent?,
@@ -221,7 +300,10 @@ internal class AccessibilityContentCaptureSource(
     ) {
         val settings = DragShareSettings.readLocal(service)
         if (content == null || !sameScene() || !service.isAccessibilityCaptureEnabled() ||
+            !gestureDetector.isCapturing(gestureId) ||
             !settings.isSharingEnabled(content.isImage()) || settings.quickDrag != quickDrag ||
+            settings.holdDrag != holdDrag || !inputReady() ||
+            (holdDrag && AccessibilityBlacklist.isBlocked(service, settings, content.sourcePackage)) ||
             !AppRule.resolve(settings, content.sourcePackage).allows(content.isImage()) ||
             settings.isAccessibilityPackageBlacklisted(content.sourcePackage) ||
             !gestureDetector.beginDragging(gestureId)

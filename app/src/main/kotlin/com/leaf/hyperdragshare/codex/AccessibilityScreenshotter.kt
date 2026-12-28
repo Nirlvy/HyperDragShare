@@ -16,17 +16,23 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+internal interface RegionCapture {
+    interface Callback {
+        fun onSuccess(gestureId: Long, bitmap: Bitmap?)
+        fun onFailure(gestureId: Long, error: Throwable?)
+    }
+
+    fun capture(gestureId: Long, sourceBounds: Rect?, callback: Callback?)
+    fun cancelAll()
+}
+
 /** One-at-a-time, cancellable region screenshot bridge for accessibility capture. */
 internal class AccessibilityScreenshotter(
     private val service: AccessibilityService,
     worker: ExecutorService?,
     rootScreenshotter: RootScreenshotter? = null,
-) {
-    interface Callback {
-        fun onSuccess(gestureId: Long, bitmap: Bitmap?)
-
-        fun onFailure(gestureId: Long, error: Throwable?)
-    }
+    private val exactRegion: Boolean = false,
+) : RegionCapture {
 
     private val worker: ExecutorService = worker ?: Executors.newSingleThreadExecutor()
     private val rootScreenshotter: RootScreenshotter = rootScreenshotter ?: RootScreenshotter()
@@ -39,7 +45,7 @@ internal class AccessibilityScreenshotter(
     private var nextRequestId = 0L
     private var activeRequestId = 0L
     private var closed = false
-    fun capture(gestureId: Long, sourceBounds: Rect?, callback: Callback?) {
+    override fun capture(gestureId: Long, sourceBounds: Rect?, callback: RegionCapture.Callback?) {
         if (sourceBounds == null || sourceBounds.width() <= 0 || sourceBounds.height() <= 0) {
             failImmediately(gestureId, callback, IllegalArgumentException("Invalid capture bounds"))
             return
@@ -70,7 +76,7 @@ internal class AccessibilityScreenshotter(
         }
     }
 
-    fun cancelAll() {
+    override fun cancelAll() {
         synchronized(lock) {
             activeRequestId = 0L
         }
@@ -88,7 +94,7 @@ internal class AccessibilityScreenshotter(
         requestId: Long,
         gestureId: Long,
         sourceBounds: Rect,
-        callback: Callback?,
+        callback: RegionCapture.Callback?,
     ) {
         try {
             service.takeScreenshot(
@@ -108,7 +114,7 @@ internal class AccessibilityScreenshotter(
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        if (errorCode ==
+                        if (!exactRegion && errorCode ==
                             AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
                         ) {
                             takeRootScreenshot(requestId, gestureId, sourceBounds, callback)
@@ -132,7 +138,7 @@ internal class AccessibilityScreenshotter(
         requestId: Long,
         gestureId: Long,
         sourceBounds: Rect,
-        callback: Callback?,
+        callback: RegionCapture.Callback?,
         result: AccessibilityService.ScreenshotResult?,
     ) {
         val buffer: HardwareBuffer? = result?.hardwareBuffer
@@ -161,7 +167,7 @@ internal class AccessibilityScreenshotter(
         requestId: Long,
         gestureId: Long,
         sourceBounds: Rect,
-        callback: Callback?,
+        callback: RegionCapture.Callback?,
     ) {
         worker.execute {
             var full: Bitmap? = null
@@ -182,7 +188,7 @@ internal class AccessibilityScreenshotter(
     }
     private fun crop(full: Bitmap, sourceBounds: Rect): Bitmap? {
         val displaySize = displaySize()
-        val edge = max(1, service.resources.displayMetrics.density.roundToInt())
+        val edge = if (exactRegion) 0 else max(1, service.resources.displayMetrics.density.roundToInt())
         val mapped = ScreenshotRectMapper.mapAndExpand(
             sourceBounds,
             displaySize[0],
@@ -190,6 +196,7 @@ internal class AccessibilityScreenshotter(
             full.width,
             full.height,
             edge,
+            insideOnly = exactRegion,
         ) ?: return null
         val region = Bitmap.createBitmap(
             full,
@@ -220,7 +227,7 @@ internal class AccessibilityScreenshotter(
         val metrics: DisplayMetrics = service.resources.displayMetrics
         return intArrayOf(metrics.widthPixels, metrics.heightPixels)
     }
-    private fun deliver(requestId: Long, gestureId: Long, callback: Callback?, bitmap: Bitmap?) {
+    private fun deliver(requestId: Long, gestureId: Long, callback: RegionCapture.Callback?, bitmap: Bitmap?) {
         if (!complete(requestId)) {
             if (bitmap != null && !bitmap.isRecycled) {
                 bitmap.recycle()
@@ -234,7 +241,7 @@ internal class AccessibilityScreenshotter(
         }
     }
 
-    private fun fail(requestId: Long, gestureId: Long, callback: Callback?, error: Throwable?) {
+    private fun fail(requestId: Long, gestureId: Long, callback: RegionCapture.Callback?, error: Throwable?) {
         if (!complete(requestId)) {
             return
         }
@@ -242,7 +249,7 @@ internal class AccessibilityScreenshotter(
         callback?.onFailure(gestureId, error)
     }
 
-    private fun failImmediately(gestureId: Long, callback: Callback?, error: Throwable?) {
+    private fun failImmediately(gestureId: Long, callback: RegionCapture.Callback?, error: Throwable?) {
         callback?.onFailure(gestureId, error)
     }
 

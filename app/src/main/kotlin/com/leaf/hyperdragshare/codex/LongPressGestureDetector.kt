@@ -15,6 +15,7 @@ internal class LongPressGestureDetector(
     clock: Clock?,
     scheduler: Scheduler?,
     private val horizontalDensity: Float? = null,
+    private val holdDrag: Boolean = false,
 ) {
     enum class State {
         IDLE,
@@ -26,6 +27,8 @@ internal class LongPressGestureDetector(
 
     interface Callback {
         fun isLongPressAllowed(): Boolean
+
+        fun onPressStarted(gestureId: Long, downAt: Long) {}
 
         fun onLongPress(gestureId: Long, stableX: Float, stableY: Float)
 
@@ -49,16 +52,18 @@ internal class LongPressGestureDetector(
         ?: HandlerScheduler(Handler(Looper.getMainLooper()))
     private val timeoutMillis: Long = max(1L, timeoutMillis)
     private val touchSlop: Float = max(0f, touchSlop)
-    private val timeoutRunnable = Runnable { onTimeout() }
+    private var timeoutRunnable: Runnable? = null
 
-    // Sample the node after the hold, but don't show UI or start image capture until a
-    // deliberate sideways movement. A scroll or a stationary hold yields the entire contact.
+    // Horizontal mode defers capture until the pull. Hold mode defers preview of the
+    // original snapshot until the deadline and must release it on every cancellation.
     private var armedX = 0f
     private var armedY = 0f
     private var downAt = 0L
     private var confirmed = false
     private var deferred: Runnable? = null
+    private var discardDeferred: (() -> Unit)? = null
     private var expiry: Runnable? = null
+    private val needsConfirmation = horizontalDensity != null || holdDrag
 
     private var state = State.IDLE
     private var gestureId: Long = 0
@@ -72,6 +77,7 @@ internal class LongPressGestureDetector(
         touchSlop: Float,
         callback: Callback?,
         horizontalDensity: Float? = null,
+        holdDrag: Boolean = false,
     ) : this(
         timeoutMillis,
         touchSlop,
@@ -79,6 +85,7 @@ internal class LongPressGestureDetector(
         Clock { SystemClock.uptimeMillis() },
         HandlerScheduler(Handler(Looper.getMainLooper())),
         horizontalDensity,
+        holdDrag,
     )
 
     @Synchronized
@@ -97,7 +104,11 @@ internal class LongPressGestureDetector(
                 latestY = y
                 if (callback != null && callback.isLongPressAllowed()) {
                     state = State.PENDING_LONG_PRESS
-                    scheduler.postDelayed(timeoutRunnable, timeoutMillis)
+                    val id = gestureId
+                    callback.onPressStarted(id, downAt)
+                    val timer = Runnable { onTimeout(id) }
+                    timeoutRunnable = timer
+                    scheduler.postDelayed(timer, timeoutMillis)
                 } else {
                     state = State.IGNORED_UNTIL_UP
                 }
@@ -109,22 +120,25 @@ internal class LongPressGestureDetector(
                 if (state == State.PENDING_LONG_PRESS &&
                     distanceSquared(x, y, downX, downY) > touchSlop * touchSlop
                 ) {
-                    scheduler.removeCallbacks(timeoutRunnable)
+                    removeTimeout()
                     state = State.IGNORED_UNTIL_UP
+                } else if (state == State.CAPTURING_CONTENT && holdDrag && !confirmed) {
+                    // The deadline is physical time, even if the main looper is busy.
+                    if (clock.now() - downAt < HOLD_DURATION_MS &&
+                        distanceSquared(x, y, downX, downY) > touchSlop * touchSlop
+                    ) {
+                        rejectGesture()
+                        notifyCancelledLocked()
+                    }
                 } else if (state == State.CAPTURING_CONTENT && horizontalDensity != null && !confirmed) {
                     val dx = abs(x - armedX)
                     val dy = abs(y - armedY)
                     when {
-                        clock.now() - downAt >= timeoutMillis + PULL_WINDOW_MS -> rejectPull()
+                        clock.now() - downAt >= timeoutMillis + PULL_WINDOW_MS -> rejectGesture()
                         dx >= horizontalDensity * 12f && dx >= dy * 1.6f -> {
-                            confirmed = true
-                            expiry?.let(scheduler::removeCallbacks)
-                            expiry = null
-                            val next = deferred
-                            deferred = null
-                            next?.run()
+                            confirm()
                         }
-                        dy >= horizontalDensity * 8f -> rejectPull()
+                        dy >= horizontalDensity * 8f -> rejectGesture()
                     }
                 } else if (state == State.DRAGGING && callback != null) {
                     callback.onDrag(action, x, y, eventTime)
@@ -139,8 +153,8 @@ internal class LongPressGestureDetector(
                 } else if (state == State.PENDING_LONG_PRESS || state == State.CAPTURING_CONTENT) {
                     notifyCancelledLocked()
                 }
-                resetPull()
-                scheduler.removeCallbacks(timeoutRunnable)
+                resetConfirmation()
+                removeTimeout()
                 state = State.IDLE
                 return
             }
@@ -150,8 +164,8 @@ internal class LongPressGestureDetector(
                 if (state != State.IDLE) {
                     notifyCancelledLocked()
                 }
-                resetPull()
-                scheduler.removeCallbacks(timeoutRunnable)
+                resetConfirmation()
+                removeTimeout()
                 state = State.IDLE
                 return
             }
@@ -161,32 +175,67 @@ internal class LongPressGestureDetector(
 
     /** The continuation must only enqueue work. It may be invoked on the input thread. */
     @Synchronized
-    fun afterIntent(id: Long, work: Runnable) {
-        if (!isCapturing(id)) return
-        if (horizontalDensity == null || confirmed) work.run() else deferred = work
+    fun afterIntent(id: Long, onDiscard: (() -> Unit)? = null, work: Runnable) {
+        if (!isCapturing(id)) {
+            onDiscard?.invoke()
+        } else if (!needsConfirmation || confirmed) {
+            work.run()
+        } else {
+            discardDeferred?.invoke()
+            deferred = work
+            discardDeferred = onDiscard
+        }
     }
 
-    private fun resetPull() {
+    private fun removeTimeout() {
+        timeoutRunnable?.let(scheduler::removeCallbacks)
+        timeoutRunnable = null
+    }
+
+    private fun confirm() {
+        confirmed = true
+        expiry?.let(scheduler::removeCallbacks)
+        expiry = null
+        val next = deferred
+        deferred = null
+        discardDeferred = null
+        next?.run()
+    }
+
+    @Synchronized
+    private fun finishHold(id: Long) {
+        if (!isCapturing(id) || confirmed) return
+        if (deferred == null || callback?.isLongPressAllowed() != true) {
+            rejectGesture()
+            notifyCancelledLocked()
+            return
+        }
+        confirm()
+    }
+
+    private fun resetConfirmation() {
+        discardDeferred?.invoke()
+        discardDeferred = null
         expiry?.let(scheduler::removeCallbacks)
         expiry = null
         confirmed = false
         deferred = null
     }
 
-    private fun rejectPull() {
-        resetPull()
+    private fun rejectGesture() {
+        resetConfirmation()
         state = State.IGNORED_UNTIL_UP
     }
 
     @Synchronized
     private fun expirePull(id: Long) {
-        if (isCapturing(id) && !confirmed) rejectPull()
+        if (isCapturing(id) && !confirmed) rejectGesture()
     }
 
     @Synchronized
     fun beginDragging(completedGestureId: Long): Boolean {
         if (state != State.CAPTURING_CONTENT || completedGestureId != gestureId ||
-            (horizontalDensity != null && !confirmed)
+            (needsConfirmation && !confirmed)
         ) {
             return false
         }
@@ -197,12 +246,17 @@ internal class LongPressGestureDetector(
     @Synchronized
     fun captureFailed(completedGestureId: Long) {
         if (state == State.CAPTURING_CONTENT && completedGestureId == gestureId) {
-            rejectPull()
+            rejectGesture()
         }
     }
 
     @Synchronized
     fun cancel() = cancelCurrentLocked()
+
+    @Synchronized
+    fun cancelCapture(id: Long) {
+        if (isCapturing(id)) cancelCurrentLocked()
+    }
 
     @Synchronized
     fun state(): State = state
@@ -225,8 +279,8 @@ internal class LongPressGestureDetector(
     fun latestY(): Float = latestY
 
     @Synchronized
-    private fun onTimeout() {
-        if (state != State.PENDING_LONG_PRESS) {
+    private fun onTimeout(id: Long) {
+        if (state != State.PENDING_LONG_PRESS || id != gestureId) {
             return
         }
         if (callback == null || !callback.isLongPressAllowed()) {
@@ -234,12 +288,20 @@ internal class LongPressGestureDetector(
             return
         }
         state = State.CAPTURING_CONTENT
+        if (holdDrag) {
+            val left = HOLD_DURATION_MS - (clock.now() - downAt)
+            if (left <= 0) return rejectGesture()
+            val timer = Runnable { finishHold(id) }
+            expiry = timer
+            scheduler.postDelayed(timer, left)
+            callback.onLongPress(id, downX, downY)
+            return
+        }
         if (horizontalDensity != null) {
             val left = timeoutMillis + PULL_WINDOW_MS - (clock.now() - downAt)
-            if (left <= 0) return rejectPull()
+            if (left <= 0) return rejectGesture()
             armedX = latestX
             armedY = latestY
-            val id = gestureId
             val timer = Runnable { expirePull(id) }
             expiry = timer
             scheduler.postDelayed(timer, left)
@@ -248,11 +310,11 @@ internal class LongPressGestureDetector(
     }
 
     private fun cancelCurrentLocked() {
-        resetPull()
+        resetConfirmation()
         if (state != State.IDLE) {
             notifyCancelledLocked()
         }
-        scheduler.removeCallbacks(timeoutRunnable)
+        removeTimeout()
         state = State.IDLE
     }
 
@@ -271,6 +333,7 @@ internal class LongPressGestureDetector(
     }
 
     companion object {
+        const val HOLD_DURATION_MS = 3_000L
         private const val PULL_WINDOW_MS = 210L
 
         private fun distanceSquared(x1: Float, y1: Float, x2: Float, y2: Float): Float {

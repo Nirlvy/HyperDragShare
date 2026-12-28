@@ -512,8 +512,10 @@ internal class DragShareController(
         val rule = AppRule.resolve(settings, source)
         // Keep the host suppressed until UP, even if a per-app rule rejects this content.
         if (!rule.allows(waiting.payload.isImage())) return
-        // The accessibility source has already confirmed the short horizontal drag.
-        trigger = if (!portal && settings.quickDrag && rule != AppRule.EDGE) {
+        // A held snapshot is confirmed before reaching the controller. Keep stricter app rules.
+        trigger = if (!portal && settings.usesDragOverride && rule != AppRule.EDGE &&
+            !(settings.holdDrag && rule == AppRule.DRAG)
+        ) {
             DragShareSettings.PREVIEW_IMMEDIATE
         } else rule.trigger(settings.previewTrigger)
         waiting.ready = true
@@ -612,7 +614,7 @@ internal class DragShareController(
                 }
             }
             // Do not wait for package icon loading before attempting to stop the original scroll.
-            if (!portal && settings.quickDrag) startBackgroundBlockerIfEnabled()
+            if (!portal && settings.usesDragOverride) startBackgroundBlockerIfEnabled()
             registerNearHandSensorIfNeeded()
             traceAccessibility("overlay added kind=" + payload.kind)
         } catch (error: Throwable) {
@@ -661,7 +663,7 @@ internal class DragShareController(
             "preview shown kind=" + payload.kind +
                 " targets=" + shareTargets.size +
                 " style=" + settings.uiStyle +
-                " blockBackground=" + (settings.blockBackgroundScroll || settings.quickDrag) +
+                " blockBackground=" + (settings.blockBackgroundScroll || settings.usesDragOverride) +
                 " chars=" + (payload.text?.length ?: 0) +
                 " image=" + describeBitmap(payload),
         )
@@ -2593,7 +2595,7 @@ internal class DragShareController(
     private fun isModernStyle(): Boolean = settings.uiStyle == DragShareSettings.STYLE_MODERN
 
     private fun startBackgroundBlockerIfEnabled() {
-        if ((!settings.blockBackgroundScroll && !settings.quickDrag) || backgroundBlockAttempted) {
+        if ((!settings.blockBackgroundScroll && !settings.usesDragOverride) || backgroundBlockAttempted) {
             return
         }
         backgroundBlockAttempted = true
