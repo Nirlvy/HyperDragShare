@@ -22,6 +22,9 @@ internal class EvdevTouchParser(private val listener: Listener) {
     private var primaryLifted = false
     private var multiTouchDetected = false
     private var frameChanged = false
+    // A driver may report BTN_TOUCH after either or both axes in the same SYN_REPORT.
+    private var frameX = 0
+    private var frameY = 0
     private var ignoreUntilAllPointersUp = false
     private var adoptInProgress = false
     private var lastX = Float.NaN
@@ -38,7 +41,14 @@ internal class EvdevTouchParser(private val listener: Listener) {
             buttonTouchSeen = true
             if (value != 0 && !buttonTouchDown) {
                 buttonDownEdge = true
-                clearCoordinates()
+                for (slot in trackingId.indices) clearOldCoordinates(slot)
+                adoptInProgress = false
+            } else if (value == 0) {
+                // A button-only device never sends the tracking release for our placeholder.
+                for (slot in trackingId.indices) {
+                    if (trackingId[slot] == ADOPTED_TRACKING_ID) trackingId[slot] = -1
+                }
+                adoptInProgress = false
             }
             buttonTouchDown = value != 0
             frameChanged = true
@@ -82,23 +92,41 @@ internal class EvdevTouchParser(private val listener: Listener) {
                 if (currentSlot == primarySlot) {
                     primaryLifted = true
                 }
+                if (!gestureActive && trackingId[currentSlot] >= 0) {
+                    // A partial press cannot finish assembling after the actual finger lifted.
+                    buttonDownEdge = false
+                    if (buttonTouchDown) ignoreUntilAllPointersUp = true
+                }
+                adoptInProgress = false
                 trackingId[currentSlot] = -1
+                slotX[currentSlot] = Float.NaN
+                slotY[currentSlot] = Float.NaN
+                val keep = (1 shl currentSlot).inv()
+                frameX = frameX and keep
+                frameY = frameY and keep
             } else {
                 if (gestureActive && currentSlot != primarySlot) {
                     multiTouchDetected = true
                 }
+                if (trackingId[currentSlot] < 0) {
+                    clearOldCoordinates(currentSlot)
+                } else {
+                    slotX[currentSlot] = Float.NaN
+                    slotY[currentSlot] = Float.NaN
+                }
                 trackingId[currentSlot] = value
-                slotX[currentSlot] = Float.NaN
-                slotY[currentSlot] = Float.NaN
                 sawTrackingStart = true
+                adoptInProgress = false
             }
             frameChanged = true
             return
         }
         if (code == ABS_MT_POSITION_X) {
+            frameX = frameX or (1 shl currentSlot)
             slotX[currentSlot] = value.toFloat()
             frameChanged = true
         } else if (code == ABS_MT_POSITION_Y) {
+            frameY = frameY or (1 shl currentSlot)
             slotY[currentSlot] = value.toFloat()
             frameChanged = true
         }
@@ -118,6 +146,13 @@ internal class EvdevTouchParser(private val listener: Listener) {
             return
         }
 
+        if (!gestureActive && buttonTouchSeen && !buttonTouchDown) {
+            // A button release also closes a partial contact that never provided both axes.
+            clearGestureSignals()
+            adoptInProgress = false
+            finishFrame()
+            return
+        }
         var candidate = firstTrackedSlotWithCoordinates()
         if (candidate < 0 && buttonTouchSeen && buttonTouchDown) {
             candidate = firstSlotWithCoordinates()
@@ -134,7 +169,7 @@ internal class EvdevTouchParser(private val listener: Listener) {
             if (trackedCount > 1) {
                 ignoreUntilAllPointersUp = true
             } else if (candidate >= 0 && (sawTrackingStart || buttonDownEdge || adopting)) {
-                if (candidate >= 0 && trackingId[candidate] < 0) {
+                if (trackingId[candidate] < 0) {
                     // The real tracking id was reported before the device was opened, so a
                     // placeholder keeps the lift and second finger checks below working until the
                     // kernel reports -1 for this slot.
@@ -235,12 +270,13 @@ internal class EvdevTouchParser(private val listener: Listener) {
             adoptInProgress = false
         }
         frameChanged = false
+        frameX = 0
+        frameY = 0
         primaryLifted = false
         multiTouchDetected = false
-        buttonDownEdge = false
-        if (!gestureActive && !ignoreUntilAllPointersUp) {
-            sawTrackingStart = false
-        }
+        // Keep a real start until its coordinates arrive, but never beyond release.
+        if (gestureActive || ignoreUntilAllPointersUp || !buttonTouchDown) buttonDownEdge = false
+        if (gestureActive || ignoreUntilAllPointersUp || trackedPointerCount() == 0) sawTrackingStart = false
     }
 
     private fun clearGestureSignals() {
@@ -258,11 +294,10 @@ internal class EvdevTouchParser(private val listener: Listener) {
         lastY = Float.NaN
     }
 
-    private fun clearCoordinates() {
-        for (index in 0 until MAX_SLOTS) {
-            slotX[index] = Float.NaN
-            slotY[index] = Float.NaN
-        }
+    private fun clearOldCoordinates(slot: Int) {
+        val bit = 1 shl slot
+        if (frameX and bit == 0) slotX[slot] = Float.NaN
+        if (frameY and bit == 0) slotY[slot] = Float.NaN
     }
 
     private fun resetSlots() {
@@ -275,6 +310,8 @@ internal class EvdevTouchParser(private val listener: Listener) {
         buttonTouchSeen = false
         buttonTouchDown = false
         frameChanged = false
+        frameX = 0
+        frameY = 0
         clearGestureSignals()
     }
 

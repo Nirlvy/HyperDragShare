@@ -54,9 +54,14 @@ class HoldDragServiceTest {
     private class FakeRegion : RegionCapture {
         var frame: Bitmap? = null
         var count = 0
+        var failCapture = false
         override fun capture(gestureId: Long, sourceBounds: Rect?, callback: RegionCapture.Callback?) {
             assertEquals(Rect(30, 140, 250, 260), sourceBounds)
             count++
+            if (failCapture) {
+                callback!!.onFailure(gestureId, IllegalStateException())
+                return
+            }
             frame = Bitmap.createBitmap(220, 120, Bitmap.Config.ARGB_8888)
             callback!!.onSuccess(gestureId, frame)
         }
@@ -105,10 +110,111 @@ class HoldDragServiceTest {
     }
 
     @Test
+    fun stationaryPressFromRawInputStillArmsWhenTheButtonIsLastInTheFrame() {
+        val parser = EvdevTouchParser { a, x, y -> source.onPointerEvent(a, x, y, 1L) }
+        parser.adoptInProgressGesture()
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, 42)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 100)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_Y, 200)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        openMenu("sample.app")
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        assertEquals(1, window.reads)
+    }
+
+    private fun liftAndCheck(expected: HoldDiagnostics.Outcome) {
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 3001L)
+        main.idle()
+        assertEquals(expected, HoldDiagnostics.recent.value?.outcome)
+    }
+
+    @Test
+    fun aFailedImageIsReportedAndAShortTapDoesNotReplaceIt() {
+        window.role = "android.widget.ImageView"
+        screenshots.failCapture = true
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.IMAGE)
+        val result = HoldDiagnostics.recent.value
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 3100L)
+        main.idleFor(110, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 3210L)
+        assertSame(result, HoldDiagnostics.recent.value)
+    }
+
+    @Test
+    fun anEarlyWindowChangeReportsSamplingFailureWithoutReadingTheMenu() {
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+            packageName = "sample.app"
+        })
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        assertEquals(0, window.reads)
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.UNSTABLE)
+    }
+
+    @Test
+    fun anEmptyTargetIsReportedAfterOneRetry() {
+        // The point is outside the only node. A blank but bounded View may still support OCR.
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 20f, 125f, 1L)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idleFor(50, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idleFor(2700, TimeUnit.MILLISECONDS)
+        assertEquals(2, window.reads)
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.NO_TARGET)
+    }
+
+    @Test
+    fun movementBeforeTheDeadlineReleasesTheFrameAndExplainsTheFailure() {
+        press("android.widget.ImageView")
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 150f, 200f, 260L)
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        assertTrue(screenshots.frame!!.isRecycled)
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.MOVED)
+    }
+
+    @Test
+    fun aPullAtTwoPointSevenSecondsKeepsTheImageUnderTheMenuUntilThreeSeconds() {
+        press("android.widget.ImageView")
+        val original = screenshots.frame!!
+        openMenu("sample.app")
+        main.idleFor(1700, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 80f, 225f, 2700L)
+        main.idleFor(299, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 50f, 285f, 2999L)
+        assertFalse(controller.hasGesture())
+        main.idleFor(1, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
+        assertSame(original, content.bitmap)
+        assertEquals(1, window.reads)
+        assertEquals(1, screenshots.count)
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+    }
+
+    @Test
     fun menuAfterOneSecondDoesNotReplaceTheOriginalText() {
         press()
         openMenu("sample.app")
-        main.idleFor(1999, TimeUnit.MILLISECONDS)
+        main.idleFor(1850, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 115f, 224f, 2850L)
+        main.idleFor(149, TimeUnit.MILLISECONDS)
         assertFalse(controller.hasGesture())
         main.idleFor(1, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
@@ -116,8 +222,7 @@ class HoldDragServiceTest {
         val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
         assertEquals("Original", content.text)
         assertEquals(1, window.reads)
-        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 3001L)
-        main.idle()
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
         assertFalse(controller.hasGesture())
     }
 
@@ -135,6 +240,20 @@ class HoldDragServiceTest {
         assertEquals("image/png", content.mimeType())
         assertEquals(1, window.reads)
         assertEquals(1, screenshots.count)
+    }
+
+    @Test
+    fun latePullReleasedJustBeforeThreeSecondsReportsTheActualDuration() {
+        press("android.widget.ImageView")
+        openMenu("sample.app")
+        main.idleFor(1700, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 50f, 285f, 2700L)
+        main.idleFor(299, TimeUnit.MILLISECONDS)
+        liftAndCheck(HoldDiagnostics.Outcome.SHORT)
+        assertEquals(2999L, HoldDiagnostics.recent.value!!.durationMs)
+        main.idleFor(1, TimeUnit.MILLISECONDS)
+        assertTrue(screenshots.frame!!.isRecycled)
+        assertFalse(controller.hasGesture())
     }
 
     @Test
@@ -156,5 +275,6 @@ class HoldDragServiceTest {
         main.idleFor(2, TimeUnit.SECONDS)
         assertFalse(controller.hasGesture())
         assertEquals(1, window.reads)
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
     }
 }

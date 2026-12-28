@@ -2,6 +2,7 @@ package com.leaf.hyperdragshare.codex
 
 import android.view.MotionEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -126,6 +127,93 @@ class EvdevTouchParserTest {
         parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
         moveTo(parser, 10, 20)
         assertEquals(listOf(true, false, false), adopted)
+    }
+
+    @Test
+    fun buttonReportedAfterPositionStillStartsAStationaryContact() {
+        val frames = mutableListOf<Triple<Int, Float, Float>>()
+        val parser = EvdevTouchParser { a, x, y -> frames.add(Triple(a, x, y)) }
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, 12)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 10)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_Y, 20)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertEquals(listOf(Triple(MotionEvent.ACTION_DOWN, 10f, 20f)), frames)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), frames.map { it.first })
+    }
+
+    @Test
+    fun coordinatesBeforeTheTrackingIdAreValidOnlyInThatReport() {
+        val frames = mutableListOf<Triple<Int, Float, Float>>()
+        val parser = EvdevTouchParser { a, x, y -> frames.add(Triple(a, x, y)) }
+        moveTo(parser, 55, 56)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_Y, 25)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, 7)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertTrue(frames.isEmpty())
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 20)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertEquals(listOf(Triple(MotionEvent.ACTION_DOWN, 20f, 25f)), frames)
+    }
+
+    @Test
+    fun trackingAndAxesMayArriveInSuccessiveReports() {
+        val frames = mutableListOf<Triple<Int, Float, Float>>()
+        val parser = EvdevTouchParser { a, x, y -> frames.add(Triple(a, x, y)) }
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, 9)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 15)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertEquals(emptyList<Triple<Int, Float, Float>>(), frames)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_Y, 32)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertEquals(listOf(Triple(MotionEvent.ACTION_DOWN, 15f, 32f)), frames)
+    }
+
+    @Test
+    fun releaseBeforeBothAxesNeverBorrowsAnOldPosition() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { a, _, _ -> actions.add(a) }
+        moveTo(parser, 10, 20)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 30)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        moveTo(parser, 50, 60)
+        assertEquals(emptyList<Int>(), actions)
+    }
+
+    @Test
+    fun buttonOnlyDeviceCanStartAnotherGestureAfterRelease() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { a, _, _ -> actions.add(a) }
+        repeat(2) {
+            parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+            moveTo(parser, 10, 20)
+            parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
+            parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        }
+        assertEquals(List(2) { listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP) }.flatten(), actions)
+    }
+
+    @Test
+    fun trackingReleaseDiscardsPendingAxesEvenBeforeButtonRelease() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { a, _, _ -> actions.add(a) }
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, 12)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 10)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_Y, 20)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        assertEquals(emptyList<Int>(), actions)
     }
 
     private companion object {

@@ -1,0 +1,68 @@
+package com.leaf.hyperdragshare.codex
+
+import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** One process-local result. No package, coordinates, text or media are retained. */
+internal class HoldDiagnostics {
+    enum class Outcome(val message: String) {
+        PENDING("收到了按下事件，长按计时未完成"),
+        DISABLED("识别未启动，请检查暂停状态、横屏开关和 Root 输入"),
+        SHORT("松手时还没满 3 秒，请等小窗出现再拖动"),
+        MOVED("按住时移动过远，请先保持手指不动"),
+        LOOKUP("未及时完成内容识别"),
+        UNSTABLE("取样前页面已变化或取样超时，未使用后出现的菜单"),
+        NO_TARGET("没有找到可分享的文字或局部画面，请换一段普通正文试试"),
+        EXCLUDED("当前区域或应用规则不允许分享"),
+        IMAGE("已找到图片区域，但未取得画面"),
+        HELD("已取得起手内容，预览前长按被中断"),
+        SWITCHED("切换应用，已取消本次长按"),
+        CANCELLED("触摸被中断，请用单指重试"),
+        RULE("已取到内容，当前应用还要求拖动或靠边"),
+        OVERLAY("已取到内容，小窗未能显示"),
+        SHOWN("小窗已显示"),
+    }
+
+    data class Result(val time: Long, val durationMs: Long, val outcome: Outcome)
+
+    private var current: Long? = null
+    private var startTime = 0L
+    private var outcome = Outcome.PENDING
+
+    @Synchronized
+    fun start(id: Long, enabled: Boolean) {
+        current = id
+        startTime = SystemClock.uptimeMillis()
+        outcome = if (enabled) Outcome.PENDING else Outcome.DISABLED
+    }
+
+    @Synchronized
+    fun mark(id: Long, stage: Outcome) {
+        if (id == current) outcome = stage
+    }
+
+    @Synchronized
+    fun finish(id: Long, cancelled: Boolean, visible: Boolean) {
+        if (id != current) return
+        current = null
+        val duration = SystemClock.uptimeMillis() - startTime
+        // Going back to the app and checking the result must not replace it with a tap.
+        if (duration < 2_000L) return
+        val reason = when {
+            visible || outcome == Outcome.SHOWN -> Outcome.SHOWN
+            cancelled -> Outcome.CANCELLED
+            outcome == Outcome.MOVED || outcome == Outcome.SWITCHED || outcome == Outcome.DISABLED -> outcome
+            duration < LongPressGestureDetector.HOLD_DURATION_MS -> Outcome.SHORT
+            else -> outcome
+        }
+        last.value = Result(System.currentTimeMillis(), duration, reason)
+    }
+
+    companion object {
+        private val last = MutableStateFlow<Result?>(null)
+        val recent = last.asStateFlow()
+
+        fun reset() { last.value = null }
+    }
+}

@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import com.leaf.hyperdragshare.codex.HoldDiagnostics.Outcome
 import java.util.concurrent.ExecutorService
 import kotlin.math.max
 
@@ -21,6 +22,7 @@ internal class AccessibilityContentCaptureSource(
     private val gestureDetector: LongPressGestureDetector
     private val quickDrag: Boolean
     private val holdDrag: Boolean
+    private val diagnostic: HoldDiagnostics?
     @Volatile private var origin: HoldOrigin? = null
     @Volatile private var sceneAtHold = 0L
 
@@ -31,7 +33,10 @@ internal class AccessibilityContentCaptureSource(
 
     fun onWindowChanged(pkg: String?) {
         val held = origin ?: return
-        if (held.leftSource(pkg)) gestureDetector.cancelCapture(held.id)
+        if (held.leftSource(pkg) && gestureDetector.isCapturing(held.id)) {
+            diagnostic?.mark(held.id, Outcome.SWITCHED)
+            gestureDetector.cancelCapture(held.id)
+        }
     }
 
     init {
@@ -39,6 +44,7 @@ internal class AccessibilityContentCaptureSource(
         val settings = DragShareSettings.readLocal(service)
         quickDrag = settings.quickDrag
         holdDrag = settings.holdDrag
+        diagnostic = if (holdDrag) HoldDiagnostics().also { HoldDiagnostics.reset() } else null
         val density = service.resources.displayMetrics.density
         val tolerantTouchSlop = when {
             quickDrag -> 8f * density
@@ -64,6 +70,7 @@ internal class AccessibilityContentCaptureSource(
 
                 override fun onLongPress(gestureId: Long, stableX: Float, stableY: Float) {
                     service.trace("gesture=" + gestureId + " long press accepted")
+                    diagnostic?.mark(gestureId, Outcome.LOOKUP)
                     sceneAtHold = service.sceneGeneration
                     captureAt(gestureId, stableX, stableY, false)
                 }
@@ -85,17 +92,24 @@ internal class AccessibilityContentCaptureSource(
     }
 
     fun onPointerEvent(action: Int, x: Float, y: Float, eventTime: Long) {
+        if (diagnostic != null && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            diagnostic.finish(gestureDetector.currentGestureId(), action == MotionEvent.ACTION_CANCEL, controller.isActive())
+        }
         val before = gestureDetector.state()
         gestureDetector.onPointerEvent(action, x, y, eventTime)
         val after = gestureDetector.state()
         if (action == MotionEvent.ACTION_DOWN) {
+            diagnostic?.start(gestureDetector.currentGestureId(), after == LongPressGestureDetector.State.PENDING_LONG_PRESS)
             service.trace(
                 "gesture=" + gestureDetector.currentGestureId() +
                     " pending=" + (after == LongPressGestureDetector.State.PENDING_LONG_PRESS),
             )
-        } else if (before == LongPressGestureDetector.State.PENDING_LONG_PRESS &&
+        } else if (action == MotionEvent.ACTION_MOVE &&
+            (before == LongPressGestureDetector.State.PENDING_LONG_PRESS ||
+                (holdDrag && before == LongPressGestureDetector.State.CAPTURING_CONTENT)) &&
             after == LongPressGestureDetector.State.IGNORED_UNTIL_UP
         ) {
+            diagnostic?.mark(gestureDetector.currentGestureId(), Outcome.MOVED)
             service.trace(
                 "gesture=" + gestureDetector.currentGestureId() + " rejected movement",
             )
@@ -113,7 +127,7 @@ internal class AccessibilityContentCaptureSource(
             classifierExecutor.execute {
                 if (!gestureDetector.isCapturing(gestureId)) return@execute
                 if (!canSample(gestureId)) {
-                    gestureDetector.captureFailed(gestureId)
+                    fail(gestureId, Outcome.UNSTABLE)
                     return@execute
                 }
                 val selection = service.selectCandidateAt(
@@ -131,7 +145,13 @@ internal class AccessibilityContentCaptureSource(
                             50L,
                         )
                     } else {
-                        mainHandler.post { gestureDetector.captureFailed(gestureId) }
+                        mainHandler.post {
+                            fail(gestureId, when {
+                                selection != null -> Outcome.EXCLUDED
+                                !canSample(gestureId) -> Outcome.UNSTABLE
+                                else -> Outcome.NO_TARGET
+                            })
+                        }
                     }
                     return@execute
                 }
@@ -142,7 +162,7 @@ internal class AccessibilityContentCaptureSource(
                     !AppRule.resolve(settings, selection.candidate.sourcePackage).allows(selection.isImage())
                 ) {
                     service.trace("gesture=" + gestureId + " sharing disabled")
-                    mainHandler.post { gestureDetector.captureFailed(gestureId) }
+                    mainHandler.post { fail(gestureId, Outcome.EXCLUDED) }
                     return@execute
                 }
                 val candidate = selection.candidate
@@ -153,7 +173,7 @@ internal class AccessibilityContentCaptureSource(
                         ) {
                             useCandidate(gestureId, stableX, stableY, candidate, selection.tryOcr)
                         } else {
-                            gestureDetector.captureFailed(gestureId)
+                            fail(gestureId, if (!canSample(gestureId)) Outcome.UNSTABLE else Outcome.DISABLED)
                         }
                     }
                 }
@@ -164,6 +184,12 @@ internal class AccessibilityContentCaptureSource(
             DragShareLog.w(TAG, "gesture=" + gestureId + " classifier unavailable", error)
             mainHandler.post { gestureDetector.captureFailed(gestureId) }
         }
+    }
+
+    private fun fail(id: Long, reason: Outcome) {
+        if (!gestureDetector.isCapturing(id)) return
+        diagnostic?.mark(id, reason)
+        gestureDetector.captureFailed(id)
     }
 
     private fun useCandidate(
@@ -183,6 +209,7 @@ internal class AccessibilityContentCaptureSource(
             deliver(gestureId, content, stableX, stableY, false)
             return
         }
+        diagnostic?.mark(gestureId, Outcome.IMAGE)
         screenshotter.capture(
             gestureId,
             candidate.bounds,
@@ -190,7 +217,7 @@ internal class AccessibilityContentCaptureSource(
                 override fun onSuccess(completedGestureId: Long, bitmap: Bitmap?) {
                     if (bitmap == null) {
                         mainHandler.post {
-                            gestureDetector.captureFailed(completedGestureId)
+                            fail(completedGestureId, Outcome.IMAGE)
                         }
                         return
                     }
@@ -223,7 +250,7 @@ internal class AccessibilityContentCaptureSource(
                                 " screenshot failed=" +
                                 (if (error == null) null else error.javaClass.simpleName),
                         )
-                        gestureDetector.captureFailed(completedGestureId)
+                        fail(completedGestureId, Outcome.IMAGE)
                     }
                 }
             },
@@ -242,9 +269,10 @@ internal class AccessibilityContentCaptureSource(
             ) == true
             if (!frozen) {
                 content.recycleIfOwned()
-                gestureDetector.captureFailed(id)
+                fail(id, Outcome.UNSTABLE)
                 return
             }
+            diagnostic?.mark(id, Outcome.HELD)
             service.trace("gesture=$id original content retained kind=${content.kind}")
             gestureDetector.afterIntent(id, onDiscard = content::recycleIfOwned) {
                 mainHandler.post { present(id, content, x, y, tryOcr) }
@@ -314,6 +342,11 @@ internal class AccessibilityContentCaptureSource(
         controller.show(content, stableX, stableY, settings) { gestureDetector.isDragging(gestureId) }
         // Account for movement during classification without moving the original anchor.
         controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY())
+        diagnostic?.mark(gestureId, when {
+            controller.isActive() -> Outcome.SHOWN
+            controller.hasGesture() -> Outcome.RULE
+            else -> Outcome.OVERLAY
+        })
         service.trace("gesture=" + gestureId + " content ready kind=" + content.kind)
     }
 

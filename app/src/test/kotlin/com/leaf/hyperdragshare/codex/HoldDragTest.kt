@@ -115,7 +115,7 @@ class HoldDragTest {
                 val frame = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
                 freeze(CapturedContent.image(frame, "example.app", null, true))
                 val late = timer!!
-                advance(2999)
+                advance(if (reason == "move") 2499 else 2999)
                 when (reason) {
                     "up" -> event(ACTION_UP)
                     "cancel" -> event(ACTION_CANCEL)
@@ -131,6 +131,37 @@ class HoldDragTest {
                 assertEquals(reason, 1, releases)
                 assertFalse(detector.beginDragging(first))
                 assertEquals(0, presented)
+            }
+        }
+    }
+
+    @Test
+    fun aLatePullWithoutAFrozenTargetStillCancels() = with(Contact()) {
+        arm()
+        advance(2800)
+        event(ACTION_MOVE, 20f)
+        assertFalse(detector.isCapturing(id))
+    }
+
+    @Test
+    fun liftingOrSwitchingDuringTheLastHalfSecondDiscardsTheOriginal() {
+        for (reason in listOf("lift", "switch", "cancel")) {
+            with(Contact()) {
+                arm()
+                freeze()
+                advance(2500)
+                event(ACTION_MOVE, 22f, 18f)
+                assertTrue(detector.isCapturing(id))
+                assertEquals(0, presented)
+                advance(2999)
+                when (reason) {
+                    "lift" -> event(ACTION_UP)
+                    "switch" -> window("other.app")
+                    "cancel" -> event(ACTION_CANCEL)
+                }
+                advance(3000)
+                assertEquals(0, presented)
+                assertEquals(1, releases)
             }
         }
     }

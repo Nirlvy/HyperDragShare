@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本：`1.9.8`，`versionCode 93`。
+- 当前版本：`1.9.9`，`versionCode 94`。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -141,7 +141,8 @@
 
 21. “长按 3 秒拖动”只在用户选择后启用。预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
     满 3 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
-    回归入口为 `HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
+    仅在原内容已锁定且稳定按住 2.5 秒后允许提前起拖，确认时间仍为 3 秒。
+    回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
 
 ## 代码地图
 
@@ -202,7 +203,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-当前应有 222 个单元测试通过，APK 输出到
+当前应有 237 个单元测试通过，APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

@@ -123,8 +123,11 @@ internal class LongPressGestureDetector(
                     removeTimeout()
                     state = State.IGNORED_UNTIL_UP
                 } else if (state == State.CAPTURING_CONTENT && holdDrag && !confirmed) {
-                    // The deadline is physical time, even if the main looper is busy.
-                    if (clock.now() - downAt < HOLD_DURATION_MS &&
+                    // Once the original is frozen, let the user start pulling slightly early.
+                    // Only finishHold may confirm it, and UP still discards it before 3 s.
+                    val elapsed = clock.now() - downAt
+                    val pulling = deferred != null && elapsed >= HOLD_DURATION_MS - PULL_LEAD_MS
+                    if (!pulling && elapsed < HOLD_DURATION_MS &&
                         distanceSquared(x, y, downX, downY) > touchSlop * touchSlop
                     ) {
                         rejectGesture()
@@ -334,6 +337,7 @@ internal class LongPressGestureDetector(
 
     companion object {
         const val HOLD_DURATION_MS = 3_000L
+        private const val PULL_LEAD_MS = 500L
         private const val PULL_WINDOW_MS = 210L
 
         private fun distanceSquared(x1: Float, y1: Float, x2: Float, y2: Float): Float {

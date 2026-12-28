@@ -493,6 +493,22 @@ private fun HomeActionsCard(
         else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { updateExpiry() }
     }
     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp)) {
+        if (settings.holdDrag) {
+            val latest by HoldDiagnostics.recent.collectAsState()
+            BasicComponent(
+                title = "长按 3 秒拖动",
+                summary = latest?.let {
+                    val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it.time))
+                    val duration = "${it.durationMs / 1000}.${it.durationMs % 1000 / 100}"
+                    "上次长按 $time，持续 ${duration} 秒\n${it.outcome.message}"
+                } ?: "尚未收到持续按压。请在其他应用原地按满 3 秒，松手后回来查看",
+            )
+        } else {
+            BasicComponent(
+                title = if (settings.quickDrag) "横拖优先" else "常规拖动",
+                summary = "可在设置中的「小窗与拖动」切换为长按 3 秒拖动",
+            )
+        }
         ArrowPreference(
             title = if (paused) "立即恢复拖动分享" else "暂停拖动分享 15 分钟",
             summary = if (paused) {
