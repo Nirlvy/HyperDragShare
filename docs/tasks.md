@@ -1,6 +1,6 @@
 # HyperDragShare 任务台账与版本流水
 
-当前测试包来自 [1.9.7 测试分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/drag-1.9.7)（versionCode 92），基于 [1.9.6](https://github.com/Nirlvy/HyperDragShare/commit/7ad18574f9cbda54a828568c57bc74ad36256841)。正式发布与真机验收分开记录。
+当前测试包来自 [1.9.8 测试分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/drag-1.9.8)（versionCode 93），基于 [1.9.7 测试分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/drag-1.9.7)（92）。正式发布与真机验收分开记录。
 
 ## 待做
 
@@ -20,9 +20,11 @@
 
 ## 已完成
 
-- HD-10 2026-12-28 根据 X 图片和视频长按冲突反馈，完成全局“长按 3 秒拖动”及本地回归。见未发布流水，X 和其他应用真机验收见 HD-11。
+- HD-12 用户于 2026-12-28 确认发版测试。已打包并交付 1.9.8（93）测试 APK 与 ZIP，保持与 1.9.7 测试包相同的证书，未合入 main 或发布正式版。
 
-- HD-08 首页一键重启传送门已实现并通过本地验证，见未发布流水。按用户要求不发版。
+- HD-10 2026-12-28 根据 X 图片和视频长按冲突反馈，完成全局“长按 3 秒拖动”及本地回归，已纳入 1.9.8 测试包。X 和其他应用真机验收见 HD-11。
+
+- HD-08 首页一键重启传送门已实现并通过本地验证，按用户最新要求纳入 1.9.8 测试包。真机验收见 HD-09。
 
 - HD-04 至 HD-06 已在 1.9.7 测试包实现并完成本地验证，真机事项见 HD-07。
 
@@ -33,7 +35,14 @@
 
 ## 版本流水
 
-### 未发布
+### 1.9.8 测试版（93）
+
+#### 2026-12-28 测试版打包
+
+- 本版目标为 HD-12。整合 HD-08 与 HD-10，验证覆盖安装所需的包名、证书和版本码，完成本地回归和安装包检查，提供手机可下载的测试包。
+- 实际改动为基于 [972fd90](https://github.com/Nirlvy/HyperDragShare/commit/972fd902b9e1a895efa6031f68cfbc2ca806f64f) 升级到 1.9.8（93），同步设置说明和测试状态。保留现有默认手势，三秒拖动需在设置选择。使用与 1.9.7 测试包相同的测试证书签名，生成 R8 压缩的 Release 构建及仅含同一 APK 的 ZIP。
+- 目标结果为 HD-12 打包和本地验收完成。真机覆盖安装、重启传送门和手势验收见 HD-09、HD-11。
+- 验证与交付为本地 testDebugUnitTest 222 项全部通过，lintDebug 零错误、83 条警告和 1 条提示，lintVitalRelease、assembleRelease 成功。R8 仍有 Kotlin 元数据解析警告。已核对包名、签名、递增后的版本、16 KiB ZIP 对齐、混淆入口与 DEX 定义、仅传送门作用域、中文模型、四种 ABI 及权限无新增。APK 与解压出的文件 SHA-256 均为 `4c843de7335f3351d0b56fc9647ccef4d853f668d30a0f82964fdd9e71672373`。已交付 `HyperDragShare-1.9.8-test.apk` 和 `HyperDragShare-1.9.8-test.zip`，未做真机或 CI 验收。
 
 #### 2026-12-28 原位长按 3 秒
 
@@ -49,6 +58,8 @@
 - 实际改动为首页增加“重启传送门”。复用进程级检测管理器防止重复点击，确认 Root 与用户后只停止传送门，清除旧激活记录，依次尝试 Provider 和备用服务，检查新 PID 后按当前模式复查激活状态。
 - 目标结果为 HD-08 实现完成。状态卡沿用原检测行为，分享设置和暂停状态保留。HyperOS 实机验收见 HD-09。
 - 验证与交付为本地 testDebugUnitTest 199 项全部通过，含 6 项模拟命令回归，lintDebug 零错误、83 条警告、1 条提示，assembleDebug 成功。[独立开发分支](https://github.com/Nirlvy/HyperDragShare/tree/feature/quick-restart-portal)沿用 1.9.7（92），未打标签、未发布，未做 CI 或真机验证。
+
+### 1.9.7 测试版（92）及此前记录
 
 #### 2026-12-27 功能整合
 
