@@ -44,6 +44,8 @@
 
 ## 已失败
 
+- HD-14 [1.9.10 第一次主线构建](https://github.com/Nirlvy/HyperDragShare/actions/runs/52360069093) 在安装 SDK 时找不到 `platforms;android-37`，未进入签名，也没有创建标签和附件。核对 Google SDK 仓库后改用 `platforms;android-37.0`。使用仅有 37.0 平台的独立 SDK 目录重新编译资源通过。应用仍用 API 37，保留未发布的 1.9.10（95）。
+
 - HD-14 [首次发布工作流](https://github.com/Nirlvy/HyperDragShare/actions/runs/52354324473) 在准备签名时报告 `SIGNING_KEYSTORE_BASE64` 未配置，后续构建、验签及发布步骤跳过。未创建正式 Release。
 
 - HD-11 对照模拟复现了 1.9.8 的两条失败路径。先报坐标后报按钮会漏掉按下事件，已锁定图文也会在三秒前移动超过 10 dp 时被丢弃。初步修正后，额外回归发现仅有按键的输入设备第二次按下失效、未收齐坐标先抬手会误触发，已一并修正。

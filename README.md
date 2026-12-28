@@ -80,7 +80,7 @@ HyperDragShare 让你在 HyperOS 上按住文字或图片，拖到分享菜单�
 
 ## 构建
 
-构建环境使用 JDK 21，Java 和 Kotlin 编译目标为 17。Windows 本地验证命令如下。
+构建环境使用 JDK 21，Java 和 Kotlin 编译目标为 17。安装 SDK 平台 `platforms;android-37.0`、Build Tools 35.0.0、NDK 26.1.10909125 和 CMake 3.22.1。Windows 本地验证命令如下。
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
