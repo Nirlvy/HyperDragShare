@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [35])
 class HoldMediaRegionTest {
     @Test
-    fun explicitMediaBeatsAnEnclosingDescriptionOnlyForHoldDrag() {
+    fun bothDirectGesturesPreferMediaToAnEnclosingDescriptionAndEdgeKeepsItsBehavior() {
         val post = node(Rect(8, 80, 350, 500), "android.view.ViewGroup", text = "Post caption", leaf = false)
         for (type in listOf(
             "android.widget.ImageView", "android.widget.VideoView", "android.view.TextureView", "android.view.SurfaceView",
@@ -25,7 +25,7 @@ class HoldMediaRegionTest {
             val nodes = listOf(post, media)
             val oldText = if (type.endsWith("ImageView")) post.text else description
             assertEquals(oldText, select(nodes, settings(hold = false))?.candidate?.text)
-            assertEquals(oldText, select(nodes, settings(hold = false, quick = true))?.candidate?.text)
+            assertMedia(mediaBounds, select(nodes, settings(hold = false, quick = true)))
             assertMedia(mediaBounds, select(nodes))
         }
     }

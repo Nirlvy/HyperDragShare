@@ -32,7 +32,7 @@ class QuickMenuTest {
         }
         val ordered = ShareTargetRepository.applySettings(null, apps, prefs, false)
         val menu = QuickMenu.arrange(null, ordered, prefs, false, emptyList())
-        assertEquals(listOf(8, 9, 7, 6, 1, 2).map(::key), menu.filterNot { it.isBuiltIn() }.map { it.key() })
+        assertEquals(listOf(8, 9, 7, 6).map(::key), menu.filterNot { it.isBuiltIn() }.map { it.key() })
         assertEquals(QuickMenu.MORE, menu.last().key())
         assertTrue(menu.first().isCopyTextToClipboard())
         assertFalse(menu.any { it.key() == key(10) })
@@ -44,16 +44,41 @@ class QuickMenuTest {
         val action = ShareTarget.action("builtin:map", "map", null)
         val menu = QuickMenu.arrange(null, apps, prefs, false, listOf(action))
         assertEquals(key(8), menu.first().key())
-        assertSame(action, menu[1])
-        assertEquals(key(1), menu[2].key())
+        assertEquals(key(1), menu[1].key())
+        assertFalse(menu.contains(action))
+        assertEquals(QuickMenu.MORE, menu.last().key())
+        assertEquals(QuickMenu.arrange(null, apps, prefs, false, emptyList()).map { it.key() },
+            menu.map { it.key() })
     }
 
     @Test
     fun noMoreButtonForSmallListsAndExpandedMode() {
-        val small = apps.take(6)
+        val small = apps.take(4)
         assertEquals(small, QuickMenu.arrange(null, small, options(), true, emptyList()))
         val full = options { putBoolean("compact_menu", false) }
         assertEquals(apps, QuickMenu.arrange(null, apps, full, true, emptyList()))
+    }
+
+    @Test
+    fun evenOneActionWithoutOtherAppsIsReachableInMore() {
+        val action = ShareTarget.action("builtin:map", "map", null)
+        val menu = QuickMenu.arrange(null, emptyList(), options(), false, listOf(action))
+        assertEquals(QuickMenu.MORE, menu.single().key())
+        val full = options { putBoolean("compact_menu", false) }
+        assertSame(action, QuickMenu.arrange(null, emptyList(), full, false, listOf(action)).single())
+    }
+
+    @Test
+    fun fiveAndSixPinsArePreservedInOrderWithoutAddingMoreRecentApps() {
+        for (count in 5..6) {
+            val pins = (2..count + 1).map(::key).reversed()
+            val prefs = options {
+                putString("pinned_text", pins.joinToString("\n"))
+                putString("recent_text", key(10))
+            }
+            val menu = QuickMenu.arrange(null, apps, prefs, false, emptyList())
+            assertEquals(pins + QuickMenu.MORE, menu.map { it.key() })
+        }
     }
 
     @Test

@@ -48,6 +48,11 @@ class ShareImageProvider : ContentProvider() {
                 Binder.restoreCallingIdentity(identity)
             }
         }
+        if (PortalCardGuard.METHOD == method) {
+            enforcePortalCaller()
+            val active = PortalCardGuard.active(DragShareSettings.readLocal(contextOrThrow()))
+            return Bundle().apply { putBoolean(PortalCardGuard.CLAIMED, active) }
+        }
         if (DragShareSettings.METHOD_GET_SETTINGS == method) {
             enforcePortalCaller()
             return DragShareSettings.readLocal(contextOrThrow()).toPortalBundle()

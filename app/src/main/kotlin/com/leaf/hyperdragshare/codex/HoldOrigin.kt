@@ -18,8 +18,10 @@ internal class HoldOrigin(
 
     fun lostWindow(windowId: Int): Boolean = windowId >= 0 && windowId == sourceWindow
 
+    fun matchesScene(scene: Long): Boolean = scene == sceneAtDown
+
     fun canSample(gesture: Long, scene: Long, now: Long): Boolean =
-        gesture == id && scene == sceneAtDown && source == null && now - downAt in 0..SAMPLE_LIMIT_MS
+        gesture == id && matchesScene(scene) && source == null && now - downAt in 0..SAMPLE_LIMIT_MS
 
     // Called on the main thread, in order with window events.
     fun freeze(gesture: Long, scene: Long, now: Long, pkg: String?): Boolean {

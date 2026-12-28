@@ -92,6 +92,172 @@ class HoldDragServiceTest {
         ReflectionHelpers.setField(service, "controller", controller)
     }
 
+    private fun beginHorizontal(role: String, changeBeforeTimeout: Boolean = false) {
+        source.cancel()
+        DragShareSettings.fromBundle(Bundle().apply {
+            putBoolean("quick_drag", true)
+            putInt("ui_style", DragShareSettings.STYLE_SIMPLE)
+        }).saveLocal(service)
+        source = AccessibilityContentCaptureSource(service, controller, { true }, worker, screenshots)
+        ReflectionHelpers.setField(service, "captureSource", source)
+        window.role = role
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        if (changeBeforeTimeout) {
+            service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                packageName = "next.app"
+            })
+        }
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        assertEquals(if (changeBeforeTimeout) 0 else 1, window.reads)
+        assertEquals(0, screenshots.count)
+        assertFalse(controller.hasGesture())
+    }
+
+    private fun pull(dx: Float = 30f, dy: Float = 0f) {
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f + dx, 200f + dy, 290L)
+        main.idle()
+    }
+
+    private fun cardClaimed() = PortalCardGuard.active(DragShareSettings.readLocal(service))
+
+    @Test
+    fun aFreshDownImmediatelyReleasesThePreviousClaimWithoutAnUp() {
+        press("android.widget.ImageView")
+        assertTrue(cardClaimed())
+        val first = screenshots.frame!!
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 275L)
+        assertFalse(cardClaimed())
+        assertTrue(first.isRecycled)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        assertEquals(2, screenshots.count)
+        assertTrue(cardClaimed())
+        source.onPointerEvent(MotionEvent.ACTION_CANCEL, 100f, 200f, 600L)
+        assertFalse(cardClaimed())
+    }
+
+    @Test
+    fun shortHoldSuppressesThePortalCardOnlyWhileOriginalContentIsAvailable() {
+        assertFalse(cardClaimed())
+        press("android.widget.ImageView")
+        assertTrue(cardClaimed())
+        openMenu("sample.app")
+        assertTrue(cardClaimed())
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 1001L)
+        assertFalse(cardClaimed())
+        assertFalse(controller.hasGesture())
+    }
+
+    @Test
+    fun horizontalModeLeavesPortalAloneUntilThePullAndRestoresItOnCancel() {
+        beginHorizontal("android.view.TextureView")
+        assertFalse(cardClaimed())
+        pull()
+        assertTrue(cardClaimed())
+        source.cancel()
+        assertFalse(cardClaimed())
+    }
+
+    @Test
+    fun failureToCaptureCannotHideTheNativePortalCard() {
+        screenshots.failCapture = true
+        window.role = "android.widget.ImageView"
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        assertEquals(1, screenshots.count)
+        assertFalse(cardClaimed())
+    }
+
+    private fun horizontalPayload(): CapturedContent {
+        assertTrue(controller.isActive())
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        return ReflectionHelpers.getField(session, "payload")
+    }
+
+    @Test
+    fun horizontalPullSharesTextWithoutTakingAScreenshot() {
+        beginHorizontal("android.widget.TextView")
+        pull(-30f)
+        assertEquals("Original", horizontalPayload().text)
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun horizontalPullSharesTheTouchedPhotoEvenWhenItHasACaption() {
+        beginHorizontal("android.widget.ImageView")
+        pull()
+        val content = horizontalPayload()
+        assertEquals("image/png", content.mimeType())
+        assertEquals(1, screenshots.count)
+        assertSame(screenshots.frame, content.bitmap)
+    }
+
+    @Test
+    fun horizontalPullSharesOnlyOneBoundedVideoFrameAfterMovement() {
+        beginHorizontal("android.view.TextureView")
+        pull(-30f)
+        val content = horizontalPayload()
+        assertEquals("image/png", content.mimeType())
+        assertEquals(1, screenshots.count)
+        assertSame(screenshots.frame, content.bitmap)
+    }
+
+    @Test
+    fun verticalMovementOverVideoNeverRequestsACapture() {
+        beginHorizontal("android.view.SurfaceView")
+        pull(0f, 16f)
+        pull()
+        assertFalse(controller.hasGesture())
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun stationaryPressInHorizontalModeNeverTakesAFrame() {
+        beginHorizontal("android.view.SurfaceView")
+        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        pull()
+        assertFalse(controller.hasGesture())
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun switchingAppsBeforeThePullNeverCapturesTheNextWindow() {
+        beginHorizontal("android.view.TextureView")
+        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+            packageName = "next.app"
+        })
+        pull()
+        assertFalse(controller.hasGesture())
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun switchingDuringTheInitialPressDoesNotInspectTheNewApp() {
+        beginHorizontal("android.view.TextureView", changeBeforeTimeout = true)
+        pull()
+        assertFalse(controller.hasGesture())
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun switchingAppsAfterThePullCancelsThePreviewBeforeDrop() {
+        beginHorizontal("android.view.TextureView")
+        pull()
+        assertTrue(controller.isActive())
+        assertTrue(cardClaimed())
+        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+            packageName = "next.app"
+        })
+        main.idle()
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+    }
+
     private fun press(role: String = "android.widget.TextView") {
         window.role = role
         source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)

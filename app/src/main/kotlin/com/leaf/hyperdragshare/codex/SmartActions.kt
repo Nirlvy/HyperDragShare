@@ -16,12 +16,12 @@ internal data class SuggestedAction(
     val value: String,
     val start: LocalDateTime? = null,
 ) {
-    enum class Kind(val label: String, val icon: String) {
-        LINK("打开链接", "↗"), COPY_LINK("提取链接", "链"),
-        DIAL("拨号", "☎"), MESSAGE("短信", "信"),
-        MAP("地图", "图"), CALENDAR("建日程", "日"),
-        DELIVERY("查快递", "递"), TRANSLATE("翻译", "译"),
-        SEARCH("搜索", "搜"), SHOP("搜商品", "购"),
+    enum class Kind(val label: String, val icon: ActionIcon) {
+        LINK("打开链接", ActionIcon.LINK), COPY_LINK("提取链接", ActionIcon.COPY_LINK),
+        DIAL("拨号", ActionIcon.DIAL), MESSAGE("短信", ActionIcon.MESSAGE),
+        MAP("地图", ActionIcon.MAP), CALENDAR("建日程", ActionIcon.CALENDAR),
+        DELIVERY("查快递", ActionIcon.DELIVERY), TRANSLATE("翻译", ActionIcon.TRANSLATE),
+        SEARCH("搜索", ActionIcon.SEARCH), SHOP("搜商品", ActionIcon.SHOP),
     }
 
     fun intent(): Intent? = when (kind) {
@@ -133,6 +133,6 @@ internal object SmartActions {
         val intent = action.intent()
         if (intent != null && intent.resolveActivity(context.packageManager) == null) return@mapNotNull null
         val kind = action.kind
-        ShareTarget.action("builtin:" + kind.name, kind.label, QuickMenu.badge(context, kind.icon), action)
+        ShareTarget.action("builtin:" + kind.name, kind.label, kind.icon.drawable(context), action)
     }
 }

@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -454,7 +455,7 @@ private fun HomePage(
                     )
                 }
                 item(key = "pause-drag") {
-                    HomeActionsCard(context, settings, persist)
+                    HomeActionsCard(context, settings, persist, snapshot.serviceEnabled)
                 }
                 item(key = "activation-checks-title") {
                     SmallTitle(text = "检测项")
@@ -477,35 +478,49 @@ private fun DragModePreference(
     persist: (DragShareSettings) -> Unit,
     onNeedsService: () -> Unit,
 ) {
+    val current = DragMode.current(settings)
+    val modes = current.choices()
+    var replacement by remember(current) { mutableStateOf<DragMode?>(null) }
+    fun applyMode(mode: DragMode) {
+        val next = settings.withDragMode(mode)
+        if (next !== settings) persist(next)
+        if (next.isAccessibilityCaptureMode() && !AccessibilityRuntimeStatus.isServiceEnabled(context)) {
+            onNeedsService()
+        }
+    }
     OverlayDropdownPreference(
-        title = "拖动方式",
-        summary = when {
-            settings.holdDrag ->
-                "按住原内容，菜单出现后别松手。满 3 秒看到小窗再拖动，视频取一帧"
-            settings.quickDrag ->
-                "按住约 0.25 秒随即向左或向右拖动，继续按住留给原应用"
-            else -> "按设置中的小窗触发方式拖动"
-        },
-        items = listOf("常规", "横拖优先", "长按 3 秒拖动"),
-        selectedIndex = when {
-            settings.holdDrag -> 2
-            settings.quickDrag -> 1
-            else -> 0
-        },
-        onSelectedIndexChange = { selected ->
-            val next = copySettings(
-                settings,
-                quickDrag = selected == 1,
-                holdDrag = selected == 2,
-            )
-            persist(next)
-            if (next.usesDragOverride &&
-                !AccessibilityRuntimeStatus.isServiceEnabled(context)
-            ) {
-                onNeedsService()
-            }
+        title = "分享手势",
+        startAction = { OptionIcon(ActionIcon.DRAG) },
+        summary = current.hint(settings),
+        items = modes.map { it.title },
+        selectedIndex = modes.indexOf(current),
+        onSelectedIndexChange = { index ->
+            val chosen = modes[index]
+            if (current.legacy && chosen != current) replacement = chosen else applyMode(chosen)
         },
     )
+    replacement?.let { chosen ->
+        OverlayDialog(
+            show = true,
+            title = "切换到“${chosen.title}”？",
+            summary = "切换后不能再选“${current.title}”。其他设置会保留。",
+            onDismissRequest = { replacement = null },
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(
+                    text = "保留原手势",
+                    onClick = { replacement = null },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "切换",
+                    onClick = { replacement = null; applyMode(chosen) },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -513,7 +528,7 @@ private fun AccessibilityEnableDialog(context: Context, onDismiss: () -> Unit) {
     OverlayDialog(
         show = true,
         title = "开启无障碍服务",
-        summary = "请在系统设置中启用「${context.getString(R.string.accessibility_service_label)}」。按住时会读取起手文字或截取对应区域，拖动还需要 Root 输入。",
+        summary = "请在系统设置中开启「${context.getString(R.string.accessibility_service_label)}」。无障碍读取按住的文字或截取图片区域，Root 用于跟踪手指移动和松手。",
         onDismissRequest = { onDismiss() },
     ) {
         Row(
@@ -543,6 +558,7 @@ private fun HomeActionsCard(
     context: Context,
     settings: DragShareSettings,
     persist: (DragShareSettings) -> Unit,
+    serviceEnabled: Boolean?,
 ) {
     var showAccessibilityDialog by remember { mutableStateOf(false) }
     if (showAccessibilityDialog) AccessibilityEnableDialog(context) { showAccessibilityDialog = false }
@@ -564,6 +580,14 @@ private fun HomeActionsCard(
     }
     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp)) {
         DragModePreference(context, settings, persist) { showAccessibilityDialog = true }
+        if (settings.isAccessibilityCaptureMode() && serviceEnabled == false) {
+            ArrowPreference(
+                title = "开启无障碍服务",
+                startAction = { OptionIcon(ActionIcon.ACCESS) },
+                summary = "无障碍读取图文，Root 跟踪按下、移动和松手。",
+                onClick = { showAccessibilityDialog = true },
+            )
+        }
         if (settings.holdDrag && settings.debugEnabled) {
             val latest by HoldDiagnostics.recent.collectAsState()
             BasicComponent(
@@ -577,6 +601,7 @@ private fun HomeActionsCard(
         }
         ArrowPreference(
             title = if (paused) "立即恢复拖动分享" else "暂停拖动分享 15 分钟",
+            startAction = { OptionIcon(if (paused) ActionIcon.RESUME else ActionIcon.PAUSE) },
             summary = if (paused) {
                 val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(until))
                 "已暂停，将在 $time 自动恢复"
@@ -589,13 +614,21 @@ private fun HomeActionsCard(
                 persist(copySettings(settings, pauseUntilMillis = next))
             },
         )
-        ArrowPreference(
+        if (settings.isPortalCaptureMode() || restarting) ArrowPreference(
             title = if (restarting) "正在重启传送门…" else "重启传送门",
+            startAction = { OptionIcon(ActionIcon.RESTART) },
             summary = if (restarting) "正在确认传送门进程" else "更新模块或小窗卡住时使用，需要 Root 权限",
             enabled = !restarting,
             onClick = { ActivationMonitor.restartPortal(context) },
         )
     }
+}
+
+@Composable
+private fun OptionIcon(icon: ActionIcon) {
+    val context = LocalView.current.context
+    val bitmap = remember(context, icon) { icon.drawable(context).bitmap.asImageBitmap() }
+    Image(bitmap, contentDescription = null, modifier = Modifier.padding(end = 8.dp).size(32.dp))
 }
 
 @Composable
@@ -634,9 +667,7 @@ private fun SettingsPage(
             }
         }
     }
-    var previewDistance by remember(settings.previewDistanceDp) {
-        mutableFloatStateOf(settings.previewDistanceDp.toFloat())
-    }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     var edgeTriggerDp by remember(settings.edgeTriggerDp) {
         mutableFloatStateOf(settings.edgeTriggerDp.toFloat())
     }
@@ -698,151 +729,45 @@ private fun SettingsPage(
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
             contentPadding = paddingValues,
         ) {
-            item(key = "touch-title") {
-                SmallTitle(text = "小窗与拖动")
-            }
-            item(key = "touch-preferences") {
+            item(key = "menu-title") { SmallTitle(text = "分享菜单") }
+            item(key = "menu-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    DragModePreference(context, settings, persist) { showAccessibilityDialog = true }
-                    if (!settings.usesDragOverride) OverlayDropdownPreference(
-                        title = "小窗触发方式",
-                        summary = when {
-                            settings.previewTrigger == DragShareSettings.PREVIEW_EDGE ->
-                                when {
-                                    settings.uiStyle == DragShareSettings.STYLE_PORTAL ->
-                                        "拖到底边稍停，移回屏幕中央取消"
-                                    settings.uiStyle == DragShareSettings.STYLE_CIRCLE ||
-                                        settings.simpleMenuPosition == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND ->
-                                        "拖到左边或右边稍停，移回屏幕中央取消"
-                                    else -> "拖到菜单所在边缘稍停，移回屏幕中央取消"
-                                }
-                            settings.previewTrigger == DragShareSettings.PREVIEW_IMMEDIATE ->
-                                "识别到长按内容就显示小窗"
-                            settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ->
-                                "长按后向任意方向拖动，原地按住不弹窗"
-                            settings.uiStyle == DragShareSettings.STYLE_PORTAL ->
-                                "长按后向下拖动"
-                            settings.uiStyle == DragShareSettings.STYLE_CIRCLE ||
-                                settings.simpleMenuPosition == DragShareSettings.SIMPLE_MENU_POSITION_NEAR_HAND ->
-                                "长按后向左或向右拖动"
-                            else -> "长按后向菜单所在的屏幕边缘拖动"
-                        },
-                        items = listOf("长按即显示", "拖动后显示", "朝菜单方向拖动", "仅边缘触发（默认）"),
-                        selectedIndex = settings.previewTrigger,
-                        onSelectedIndexChange = { persist(copySettings(settings, previewTrigger = it)) },
+                    ArrowPreference(
+                        title = "顺序与固定",
+                        startAction = { OptionIcon(ActionIcon.SORT) },
+                        summary = "文字和图片分别排序，点应用可固定或改名",
+                        onClick = onOpenOrder,
                     )
                     ArrowPreference(
-                        title = "按应用设置",
-                        summary = "已设置 ${settings.rules.size} 个应用 · 可单独禁用、仅边缘或限制内容",
-                        onClick = onOpenRules,
+                        title = "显示哪些入口",
+                        startAction = { OptionIcon(ActionIcon.VISIBLE) },
+                        summary = "选择要显示的操作和应用",
+                        onClick = onOpenVisibility,
                     )
-                    SwitchPreference(
-                        title = "触发时轻震",
-                        summary = "小窗出现时反馈一次，遵循系统触感设置",
-                        checked = settings.hapticFeedback,
-                        onCheckedChange = { persist(copySettings(settings, hapticFeedback = it)) },
+                    ArrowPreference(
+                        title = "暂存区",
+                        startAction = { OptionIcon(ActionIcon.SHELF) },
+                        summary = if (settings.compactMenu) "在“更多”里选择暂存，未置顶的图文保留 7 天"
+                            else "查看、置顶或分享图文，未置顶的内容保留 7 天",
+                        onClick = { context.startActivity(Intent(context, ShelfActivity::class.java)) },
                     )
-                    if (!settings.usesDragOverride &&
-                        (settings.previewTrigger == DragShareSettings.PREVIEW_AFTER_MOVE ||
-                            settings.previewTrigger == DragShareSettings.PREVIEW_TOWARD_MENU)
-                    ) {
-                        SliderPreference(
-                            title = "小窗触发距离",
-                            summary = "从长按识别处算起，调大可减少误触",
-                            value = previewDistance,
-                            valueText = "${previewDistance.roundToInt()} dp",
-                            valueRange = DragShareSettings.MIN_PREVIEW_DISTANCE_DP.toFloat()
-                                ..DragShareSettings.MAX_PREVIEW_DISTANCE_DP.toFloat(),
-                            steps = 12,
-                            showKeyPoints = true,
-                            keyPoints = listOf(12f, 24f, 36f, 48f, 64f),
-                            onValueChange = { previewDistance = it },
-                            onValueChangeFinished = {
-                                persist(copySettings(settings, previewDistanceDp = previewDistance.roundToInt()))
-                            },
-                        )
-                    }
-                    if (settings.isAccessibilityCaptureMode() && !settings.usesDragOverride) {
-                        SliderPreference(
-                            title = "长按时间",
-                            summary = "按住超过设定时间后开始识别",
-                            value = accessibilityLongPressTimeout,
-                            valueText = "${accessibilityLongPressTimeout.roundToInt()} ms",
-                            valueRange = DragShareSettings.MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat()
-                                ..DragShareSettings.MAX_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat(),
-                            steps = 18,
-                            showKeyPoints = true,
-                            keyPoints = listOf(250f, 400f, 500f, 600f, 800f, 1000f, 1200f),
-                            onValueChange = { accessibilityLongPressTimeout = it },
-                            onValueChangeFinished = {
-                                persist(
-                                    copySettings(
-                                        settings,
-                                        accessibilityLongPressTimeoutMillis =
-                                            accessibilityLongPressTimeout.roundToInt(),
-                                    ),
-                                )
-                            },
-                        )
-                        SliderPreference(
-                            title = "长按容错",
-                            summary = "只影响识别前允许的手指晃动范围",
-                            value = accessibilitySensitivity,
-                            valueText = "${accessibilitySensitivity.roundToInt()}%",
-                            valueRange = DragShareSettings
-                                .MIN_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat()
-                                ..DragShareSettings
-                                    .MAX_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat(),
-                            steps = 5,
-                            showKeyPoints = true,
-                            keyPoints = listOf(50f, 75f, 100f, 125f, 150f, 175f, 200f),
-                            onValueChange = { accessibilitySensitivity = it },
-                            onValueChangeFinished = {
-                                persist(
-                                    copySettings(
-                                        settings,
-                                        accessibilityRecognitionSensitivityPercent =
-                                            accessibilitySensitivity.roundToInt(),
-                                    ),
-                                )
-                            },
-                        )
-                    }
-                    if (!settings.usesDragOverride) SwitchPreference(
-                        title = "阻止背景滑动",
-                        summary = "小窗出现后尝试锁定原页面，等待拖动时仍可正常操作",
-                        checked = settings.blockBackgroundScroll,
-                        onCheckedChange = { checked ->
-                            persist(copySettings(settings, blockBackgroundScroll = checked))
-                        },
-                    )
-                    SwitchPreference(
-                        title = "手指移开时关闭分享菜单",
-                        summary = "移回触发区域可以再次展开菜单",
-                        checked = settings.closeMenuWhenPointerLeaves,
-                        onCheckedChange = { checked ->
-                            persist(
-                                copySettings(
-                                    settings,
-                                    closeMenuWhenPointerLeaves = checked,
-                                ),
-                            )
-                        },
+                    if (settings.textSharingEnabled) ArrowPreference(
+                        title = "自定义文字动作",
+                        startAction = { OptionIcon(ActionIcon.CUSTOM) },
+                        summary = "按关键词匹配网站，用拖出的文字搜索",
+                        onClick = { context.startActivity(Intent(context, CustomActionsActivity::class.java)) },
                     )
                 }
             }
-
-            item(key = "content-title") {
-                SmallTitle(text = "分享内容")
-            }
+            item(key = "content-title") { SmallTitle(text = "识别与分享") }
             item(key = "content-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                     if (!settings.usesDragOverride) OverlayDropdownPreference(
                         title = "内容获取方式",
                         summary = if (settings.isPortalCaptureMode()) {
-                            "由传送门识别长按内容"
+                            "由传送门识别图文，跟手拖动需要 Root"
                         } else {
-                            "由无障碍读取文字并截取图片区域"
+                            "无障碍读取图文，Root 跟踪手指移动"
                         },
                         items = listOf("传送门", "无障碍"),
                         selectedIndex = settings.contentCaptureMode.coerceIn(0, 1),
@@ -861,11 +786,18 @@ private fun SettingsPage(
                         },
                     )
                     ArrowPreference(
-                        title = "应用黑名单",
+                        title = "按应用设置",
+                        startAction = { OptionIcon(ActionIcon.APPS) },
+                        summary = "已设置 ${settings.rules.size} 个应用，可禁用或限制分享内容",
+                        onClick = onOpenRules,
+                    )
+                    ArrowPreference(
+                        title = "跳过的应用",
+                        startAction = { OptionIcon(ActionIcon.EXCLUDE) },
                         summary = if (settings.isPortalCaptureMode()) {
-                            "使用传送门的系统黑名单设置"
+                            "打开传送门的系统黑名单"
                         } else {
-                            "无障碍识别时跳过指定应用"
+                            "无障碍不会读取这些应用的内容"
                         },
                         onClick = {
                             if (settings.isPortalCaptureMode()) {
@@ -886,86 +818,52 @@ private fun SettingsPage(
                             }
                         },
                     )
-                    if (settings.isAccessibilityCaptureMode()) {
-                        SwitchPreference(
-                            title = "横屏启用识别",
-                            summary = "横屏时也允许无障碍读取长按内容",
-                            checked = settings.accessibilityLandscapeRecognitionEnabled,
-                            onCheckedChange = { checked ->
-                                persist(
-                                    copySettings(
-                                        settings,
-                                        accessibilityLandscapeRecognitionEnabled = checked,
-                                    ),
-                                )
-                            },
-                        )
-                        SwitchPreference(
-                            title = "跳过输入框和滑块",
-                            summary = "编辑文字、调节进度或评分时不弹窗",
-                            checked = settings.accessibilitySkipEditableControls,
-                            onCheckedChange = { checked ->
-                                persist(copySettings(settings, accessibilitySkipEditableControls = checked))
-                            },
-                        )
-                    }
                     SwitchPreference(
-                        title = "启用文字分享",
+                        title = "文字分享",
                         summary = "允许拖动文字到分享菜单",
                         checked = settings.textSharingEnabled,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, textSharingEnabled = checked))
                         },
                     )
-                    if (settings.textSharingEnabled) {
-                        SwitchPreference(
-                            title = "预加载分词库",
-                            summary = "启动时在后台加载词典，缩短首次打开文本分词的等待",
-                            checked = settings.preloadTextSegmenter,
-                            onCheckedChange = { checked ->
-                                persist(copySettings(settings, preloadTextSegmenter = checked))
-                            },
-                        )
-                    }
                     SwitchPreference(
-                        title = "启用图片分享",
-                        summary = "允许拖动图片到分享菜单",
+                        title = "图片分享",
+                        summary = if (settings.usesDragOverride) "可分享图片，也能取可识别的视频画面" else "允许拖动图片到分享菜单",
                         checked = settings.imageSharingEnabled,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, imageSharingEnabled = checked))
                         },
                     )
-                    AnimatedVisibility(visible = settings.imageSharingEnabled) {
+                }
+            }
+            item(key = "appearance-title") { SmallTitle(text = "外观") }
+            item(key = "appearance-preferences") {
+                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    OverlayDropdownPreference(
+                        title = "菜单样式",
+                        summary = "仅影响拖拽时的悬浮菜单",
+                        items = listOf("简洁", "流光", "环形", "现代"),
+                        selectedIndex = settings.uiStyle.coerceIn(0, 3),
+                        onSelectedIndexChange = { selected ->
+                            persist(copySettings(settings, uiStyle = selected.coerceIn(0, 3)))
+                        },
+                    )
+                    if (settings.uiStyle == DragShareSettings.STYLE_SIMPLE || settings.isModernStyle()) {
                         OverlayDropdownPreference(
-                            title = "图片存放位置",
-                            summary = if (settings.sharedCopyLocation
-                                == DragShareSettings.SHARED_COPY_LOCATION_MODULE
-                            ) {
-                                "解决相册里出现临时副本：图片只留在模块私有目录。" +
-                                    "代价是少数接收方读不到，会提示“资源不存在”"
-                            } else {
-                                "解决少数接收方提示“资源不存在”：分享时额外放一份公共目录里的" +
-                                    "副本给它读。代价是副本存在期间相册能看到它，最长 10 分钟" +
-                                    "后自动删除；预览、取消的拖动和保存到本地不会生成副本"
-                            },
-                            items = listOf("公共目录", "模块目录（默认）"),
-                            selectedIndex = settings.sharedCopyLocation.coerceIn(
-                                DragShareSettings.SHARED_COPY_LOCATION_PUBLIC,
-                                DragShareSettings.SHARED_COPY_LOCATION_MODULE,
-                            ),
+                            title = "菜单位置",
+                            summary = "选择分享菜单出现的屏幕边缘",
+                            items = listOf("上", "下", "左", "右", "近手方向"),
+                            selectedIndex = settings.simpleMenuPosition.coerceIn(0, 4),
                             onSelectedIndexChange = { selected ->
-                                persist(copySettings(settings, sharedCopyLocation = selected))
+                                persist(
+                                    copySettings(
+                                        settings,
+                                        simpleMenuPosition = selected.coerceIn(0, 4),
+                                    ),
+                                )
                             },
                         )
                     }
-                }
-            }
-
-            item(key = "appearance-title") {
-                SmallTitle(text = "拖拽菜单")
-            }
-            item(key = "appearance-preferences") {
-                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                     OverlayDropdownPreference(
                         title = "颜色",
                         items = listOf("浅色", "深色"),
@@ -983,46 +881,180 @@ private fun SettingsPage(
                             )
                         },
                     )
-                    OverlayDropdownPreference(
-                        title = "拖拽样式",
-                        summary = "仅影响拖拽时的悬浮菜单",
-                        items = listOf("简洁", "流光", "环形", "现代"),
-                        selectedIndex = settings.uiStyle.coerceIn(0, 3),
-                        onSelectedIndexChange = { selected ->
-                            persist(copySettings(settings, uiStyle = selected.coerceIn(0, 3)))
-                        },
+                }
+            }
+            item(key = "advanced") {
+                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    ArrowPreference(
+                        title = if (advanced) "收起高级设置" else "高级设置",
+                        startAction = { OptionIcon(ActionIcon.RULES) },
+                        summary = "菜单偏好、手势反馈、识别和滚动参数",
+                        onClick = { advanced = !advanced },
                     )
                 }
             }
-
-            if (settings.uiStyle == DragShareSettings.STYLE_SIMPLE
-                || settings.uiStyle == DragShareSettings.STYLE_MODERN
-            ) {
-                item(key = "simple-appearance-title") {
-                    SmallTitle(
-                        text = if (settings.uiStyle == DragShareSettings.STYLE_MODERN) {
-                            "现代样式"
-                        } else {
-                            "简洁样式"
-                        },
-                    )
-                }
-                item(key = "simple-appearance-preferences") {
+            if (advanced) {
+                item(key = "menu-options-title") { SmallTitle(text = "菜单偏好") }
+                item(key = "menu-options") {
                     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                        OverlayDropdownPreference(
-                            title = "菜单位置",
-                            summary = "选择分享菜单出现的屏幕边缘",
-                            items = listOf("上", "下", "左", "右", "近手方向"),
-                            selectedIndex = settings.simpleMenuPosition.coerceIn(0, 4),
-                            onSelectedIndexChange = { selected ->
+                        SwitchPreference(
+                            title = "精简分享菜单",
+                            summary = "按屏宽显示常用操作和最多 4 个应用，已固定的入口保留",
+                            checked = settings.compactMenu,
+                            onCheckedChange = { persist(copySettings(settings, compactMenu = it)) },
+                        )
+                        if (settings.compactMenu) {
+                            SwitchPreference(
+                                title = "优先最近使用",
+                                summary = "最多补入 2 个最近使用的入口，关闭后清空记录",
+                                checked = settings.showRecent,
+                                onCheckedChange = { persist(copySettings(settings, showRecent = it)) },
+                            )
+                        }
+                        if (settings.textSharingEnabled) {
+                            SwitchPreference(
+                                title = "推荐文字操作",
+                                summary = "在本机识别链接和地址等，选择对应操作才执行",
+                                checked = settings.suggestions,
+                                onCheckedChange = { persist(copySettings(settings, suggestions = it)) },
+                            )
+                        }
+                        SwitchPreference(
+                            title = "触发时轻震",
+                            summary = "小窗出现时反馈一次，遵循系统触感设置",
+                            checked = settings.hapticFeedback,
+                            onCheckedChange = { persist(copySettings(settings, hapticFeedback = it)) },
+                        )
+                        if (!settings.usesDragOverride) SwitchPreference(
+                            title = "阻止背景滑动",
+                            summary = "小窗出现后尝试锁定原页面，等待拖动时仍可正常操作",
+                            checked = settings.blockBackgroundScroll,
+                            onCheckedChange = { checked ->
+                                persist(copySettings(settings, blockBackgroundScroll = checked))
+                            },
+                        )
+                        SwitchPreference(
+                            title = "手指移开时关闭分享菜单",
+                            summary = "移回触发区域可以再次展开菜单",
+                            checked = settings.closeMenuWhenPointerLeaves,
+                            onCheckedChange = { checked ->
                                 persist(
                                     copySettings(
                                         settings,
-                                        simpleMenuPosition = selected.coerceIn(0, 4),
+                                        closeMenuWhenPointerLeaves = checked,
                                     ),
                                 )
                             },
                         )
+                    }
+                }
+                item(key = "recognition-title") { SmallTitle(text = "内容识别") }
+                item(key = "recognition-options") {
+                    Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                        if (settings.isAccessibilityCaptureMode()) {
+                            SwitchPreference(
+                                title = "横屏启用识别",
+                                summary = "横屏时也允许无障碍读取长按内容",
+                                checked = settings.accessibilityLandscapeRecognitionEnabled,
+                                onCheckedChange = { checked ->
+                                    persist(
+                                        copySettings(
+                                            settings,
+                                            accessibilityLandscapeRecognitionEnabled = checked,
+                                        ),
+                                    )
+                                },
+                            )
+                            SwitchPreference(
+                                title = "跳过输入框和滑块",
+                                summary = "编辑文字、调节进度或评分时不弹窗",
+                                checked = settings.accessibilitySkipEditableControls,
+                                onCheckedChange = { checked ->
+                                    persist(copySettings(settings, accessibilitySkipEditableControls = checked))
+                                },
+                            )
+                        }
+                        if (settings.isAccessibilityCaptureMode() && !settings.usesDragOverride) {
+                            SliderPreference(
+                                title = "长按时间",
+                                summary = "按住超过设定时间后开始识别",
+                                value = accessibilityLongPressTimeout,
+                                valueText = "${accessibilityLongPressTimeout.roundToInt()} ms",
+                                valueRange = DragShareSettings.MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat()
+                                    ..DragShareSettings.MAX_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS.toFloat(),
+                                steps = 18,
+                                showKeyPoints = true,
+                                keyPoints = listOf(250f, 400f, 500f, 600f, 800f, 1000f, 1200f),
+                                onValueChange = { accessibilityLongPressTimeout = it },
+                                onValueChangeFinished = {
+                                    persist(
+                                        copySettings(
+                                            settings,
+                                            accessibilityLongPressTimeoutMillis =
+                                                accessibilityLongPressTimeout.roundToInt(),
+                                        ),
+                                    )
+                                },
+                            )
+                            SliderPreference(
+                                title = "长按容错",
+                                summary = "只影响识别前允许的手指晃动范围",
+                                value = accessibilitySensitivity,
+                                valueText = "${accessibilitySensitivity.roundToInt()}%",
+                                valueRange = DragShareSettings
+                                    .MIN_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat()
+                                    ..DragShareSettings
+                                        .MAX_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT.toFloat(),
+                                steps = 5,
+                                showKeyPoints = true,
+                                keyPoints = listOf(50f, 75f, 100f, 125f, 150f, 175f, 200f),
+                                onValueChange = { accessibilitySensitivity = it },
+                                onValueChangeFinished = {
+                                    persist(
+                                        copySettings(
+                                            settings,
+                                            accessibilityRecognitionSensitivityPercent =
+                                                accessibilitySensitivity.roundToInt(),
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                        if (settings.textSharingEnabled) {
+                            SwitchPreference(
+                                title = "预加载分词库",
+                                summary = "启动时在后台加载词典，缩短首次打开文本分词的等待",
+                                checked = settings.preloadTextSegmenter,
+                                onCheckedChange = { checked ->
+                                    persist(copySettings(settings, preloadTextSegmenter = checked))
+                                },
+                            )
+                        }
+                        AnimatedVisibility(visible = settings.imageSharingEnabled) {
+                            OverlayDropdownPreference(
+                                title = "图片存放位置",
+                                summary = if (settings.sharedCopyLocation
+                                    == DragShareSettings.SHARED_COPY_LOCATION_MODULE
+                                ) {
+                                    "临时图片只存放在模块内，相册里看不到。少数接收方可能无法读取。"
+                                } else {
+                                    "接收方读不到图片时可试用公共副本。副本会出现在相册里，最长保留 10 分钟。"
+                                },
+                                items = listOf("公共目录", "模块目录（默认）"),
+                                selectedIndex = settings.sharedCopyLocation.coerceIn(
+                                    DragShareSettings.SHARED_COPY_LOCATION_PUBLIC,
+                                    DragShareSettings.SHARED_COPY_LOCATION_MODULE,
+                                ),
+                                onSelectedIndexChange = { selected ->
+                                    persist(copySettings(settings, sharedCopyLocation = selected))
+                                },
+                            )
+                        }
+                    }
+                }
+                item(key = "appearance-details-title") { SmallTitle(text = "外观细节") }
+                item(key = "appearance-details") {
+                    Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
                         if (settings.uiStyle == DragShareSettings.STYLE_SIMPLE) {
                             SliderPreference(
                                 title = "背景不透明度",
@@ -1081,7 +1113,7 @@ private fun SettingsPage(
                                     )
                                 },
                             )
-                        } else {
+                        } else if (settings.isModernStyle()) {
                             SliderPreference(
                                 title = "模糊半径",
                                 summary = "HyperOS 局部背景模糊强度",
@@ -1122,128 +1154,69 @@ private fun SettingsPage(
                                 },
                             )
                         }
-                    }
-                }
-            }
-
-            item(key = "common-appearance-title") {
-                SmallTitle(text = "公共外观")
-            }
-            item(key = "common-appearance-preferences") {
-                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    SliderPreference(
-                        title = "图标不透明度",
-                        summary = "同时影响应用图标和名称",
-                        value = iconOpacity,
-                        valueText = "${iconOpacity.roundToInt()}%",
-                        valueRange = DragShareSettings.MIN_ICON_OPACITY_PERCENT.toFloat()
-                            ..DragShareSettings.MAX_ICON_OPACITY_PERCENT.toFloat(),
-                        steps = 20,
-                        showKeyPoints = true,
-                        keyPoints = listOf(0f, 25f, 50f, 75f, 100f),
-                        onValueChange = { iconOpacity = it },
-                        onValueChangeFinished = {
-                            persist(
-                                copySettings(
-                                    settings,
-                                    iconOpacityPercent = iconOpacity.roundToInt(),
-                                ),
-                            )
-                        },
-                    )
-                }
-            }
-
-            item(key = "menu-title") {
-                SmallTitle(text = "菜单管理")
-            }
-            item(key = "menu-preferences") {
-                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    SwitchPreference(
-                        title = "精简分享菜单",
-                        summary = "先显示 6 个应用入口，松手放到“更多”可搜索全部可见入口",
-                        checked = settings.compactMenu,
-                        onCheckedChange = { persist(copySettings(settings, compactMenu = it)) },
-                    )
-                    if (settings.compactMenu) {
-                        SwitchPreference(
-                            title = "优先最近使用",
-                            summary = "最多补入 2 个最近使用的入口，关闭后清空记录",
-                            checked = settings.showRecent,
-                            onCheckedChange = { persist(copySettings(settings, showRecent = it)) },
+                        SliderPreference(
+                            title = "图标不透明度",
+                            summary = "同时影响应用图标和名称",
+                            value = iconOpacity,
+                            valueText = "${iconOpacity.roundToInt()}%",
+                            valueRange = DragShareSettings.MIN_ICON_OPACITY_PERCENT.toFloat()
+                                ..DragShareSettings.MAX_ICON_OPACITY_PERCENT.toFloat(),
+                            steps = 20,
+                            showKeyPoints = true,
+                            keyPoints = listOf(0f, 25f, 50f, 75f, 100f),
+                            onValueChange = { iconOpacity = it },
+                            onValueChangeFinished = {
+                                persist(
+                                    copySettings(
+                                        settings,
+                                        iconOpacityPercent = iconOpacity.roundToInt(),
+                                    ),
+                                )
+                            },
                         )
                     }
-                    if (settings.textSharingEnabled) {
-                        SwitchPreference(
-                            title = "推荐文字操作",
-                            summary = "在本机识别链接、地址、日程等，放到对应按钮才执行",
-                            checked = settings.suggestions,
-                            onCheckedChange = { persist(copySettings(settings, suggestions = it)) },
+                }
+                item(key = "threshold-title") {
+                    SmallTitle(text = "滚动参数")
+                }
+                item(key = "threshold-preferences") {
+                    Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                        SliderPreference(
+                            title = "边缘滚动距离",
+                            summary = "手指靠近屏幕左右边缘时开始滚动",
+                            value = edgeTriggerDp,
+                            valueText = "${edgeTriggerDp.roundToInt()} dp",
+                            valueRange = DragShareSettings.MIN_EDGE_TRIGGER_DP.toFloat()
+                                ..DragShareSettings.MAX_EDGE_TRIGGER_DP.toFloat(),
+                            steps = 21,
+                            showKeyPoints = true,
+                            keyPoints = listOf(24f, 56f, 100f, 150f, 200f),
+                            onValueChange = { edgeTriggerDp = it },
+                            onValueChangeFinished = {
+                                persist(copySettings(settings, edgeTriggerDp = edgeTriggerDp.roundToInt()))
+                            },
+                        )
+                        SliderPreference(
+                            title = "滚动速度",
+                            summary = "设置分享菜单横向滚动速度",
+                            value = scrollSpeed,
+                            valueText = "${scrollSpeed.roundToInt()} dp/s",
+                            valueRange = DragShareSettings.MIN_SCROLL_SPEED_DP_PER_SECOND.toFloat()
+                                ..DragShareSettings.MAX_SCROLL_SPEED_DP_PER_SECOND.toFloat(),
+                            steps = 26,
+                            showKeyPoints = true,
+                            keyPoints = listOf(120f, 320f, 560f, 800f, 1200f),
+                            onValueChange = { scrollSpeed = it },
+                            onValueChangeFinished = {
+                                persist(
+                                    copySettings(
+                                        settings,
+                                        scrollSpeedDp = scrollSpeed.roundToInt(),
+                                    ),
+                                )
+                            },
                         )
                     }
-                    ArrowPreference(
-                        title = "跨应用暂存区",
-                        summary = "查看、置顶或分享拖入的图文，未置顶项目保留 7 天",
-                        onClick = { context.startActivity(Intent(context, ShelfActivity::class.java)) },
-                    )
-                    ArrowPreference(
-                        title = "自定义文字动作",
-                        summary = "用选中的文字搜索指定网站，可按关键词匹配",
-                        onClick = { context.startActivity(Intent(context, CustomActionsActivity::class.java)) },
-                    )
-                    ArrowPreference(
-                        title = "菜单可见性",
-                        summary = "按应用分别控制每个分享入口",
-                        onClick = onOpenVisibility,
-                    )
-                    ArrowPreference(
-                        title = "菜单排序",
-                        summary = "文字和图片分别排序，点击入口可固定或修改名称与图标",
-                        onClick = onOpenOrder,
-                    )
-                }
-            }
-
-            item(key = "threshold-title") {
-                SmallTitle(text = "滚动参数")
-            }
-            item(key = "threshold-preferences") {
-                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    SliderPreference(
-                        title = "边缘滚动距离",
-                        summary = "手指靠近屏幕左右边缘时开始滚动",
-                        value = edgeTriggerDp,
-                        valueText = "${edgeTriggerDp.roundToInt()} dp",
-                        valueRange = DragShareSettings.MIN_EDGE_TRIGGER_DP.toFloat()
-                            ..DragShareSettings.MAX_EDGE_TRIGGER_DP.toFloat(),
-                        steps = 21,
-                        showKeyPoints = true,
-                        keyPoints = listOf(24f, 56f, 100f, 150f, 200f),
-                        onValueChange = { edgeTriggerDp = it },
-                        onValueChangeFinished = {
-                            persist(copySettings(settings, edgeTriggerDp = edgeTriggerDp.roundToInt()))
-                        },
-                    )
-                    SliderPreference(
-                        title = "滚动速度",
-                        summary = "设置分享菜单横向滚动速度",
-                        value = scrollSpeed,
-                        valueText = "${scrollSpeed.roundToInt()} dp/s",
-                        valueRange = DragShareSettings.MIN_SCROLL_SPEED_DP_PER_SECOND.toFloat()
-                            ..DragShareSettings.MAX_SCROLL_SPEED_DP_PER_SECOND.toFloat(),
-                        steps = 26,
-                        showKeyPoints = true,
-                        keyPoints = listOf(120f, 320f, 560f, 800f, 1200f),
-                        onValueChange = { scrollSpeed = it },
-                        onValueChangeFinished = {
-                            persist(
-                                copySettings(
-                                    settings,
-                                    scrollSpeedDp = scrollSpeed.roundToInt(),
-                                ),
-                            )
-                        },
-                    )
                 }
             }
 
@@ -1502,8 +1475,8 @@ private fun VisibilityPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = "菜单可见性",
-                largeTitle = "菜单可见性",
+                title = "显示哪些入口",
+                largeTitle = "显示哪些入口",
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackNavigationIcon(onClick = onBack) },
                 actions = {
@@ -1556,13 +1529,13 @@ private fun VisibilityPage(
                                 onGroupCheckedChange = { checked ->
                                     val hidden = LinkedHashSet(settings.hiddenTargetKeys)
                                     group.targets.forEach { target ->
-                                        if (checked) hidden.remove(target.key()) else hidden.add(target.key())
+                                        DropTools.setVisible(hidden, target.key(), checked)
                                     }
                                     persist(copySettings(settings, hiddenTargetKeys = hidden))
                                 },
                                 onTargetCheckedChange = { target, checked ->
                                     val hidden = LinkedHashSet(settings.hiddenTargetKeys)
-                                    if (checked) hidden.remove(target.key()) else hidden.add(target.key())
+                                    DropTools.setVisible(hidden, target.key(), checked)
                                     persist(copySettings(settings, hiddenTargetKeys = hidden))
                                 },
                             )
@@ -1698,7 +1671,7 @@ private fun VisibilityGroup(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = targetSummary(target),
+                                    text = targetSummary(target, settings),
                                     fontSize = 12.sp,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     maxLines = 1,
@@ -1824,13 +1797,15 @@ private fun AccessibilityBlacklistPage(
                             if (reason != null) {
                                 BasicComponent(title = app.label, summary = reason)
                             } else {
+                                val current = settings.rules[key] ?: AppRule.INHERIT
+                                val choices = current.choices()
                                 OverlayDropdownPreference(
                                     title = app.label,
                                     summary = key,
-                                    items = AppRule.entries.map { it.title },
-                                    selectedIndex = (settings.rules[key] ?: AppRule.INHERIT).ordinal,
+                                    items = choices.map { it.displayTitle() },
+                                    selectedIndex = choices.indexOf(current),
                                     onSelectedIndexChange = { index ->
-                                        val rules = settings.rules + (key to AppRule.entries[index])
+                                        val rules = settings.rules + (key to choices[index])
                                         persist(copySettings(settings, appRules = AppRule.encode(rules)))
                                     },
                                 )
@@ -2046,8 +2021,8 @@ private fun OrderPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = "菜单排序",
-                largeTitle = "菜单排序",
+                title = "顺序与固定",
+                largeTitle = "顺序与固定",
                 scrollBehavior = scrollBehavior,
                 navigationIcon = { BackNavigationIcon(onClick = onBack) },
             )
@@ -2375,15 +2350,19 @@ private fun loadSettingsIcons(
     return result
 }
 
-private fun targetSummary(target: ShareTarget): String {
+private fun targetSummary(target: ShareTarget, settings: DragShareSettings): String {
     return when {
         target.isCopyTextToClipboard() -> "将文字复制到剪贴板"
         target.isCopyImageToClipboard() -> "将图片复制到剪贴板"
         target.isSaveToLocal() -> "仅在图片分享菜单中显示"
         target.isTextSegmentation() -> "仅在文字分享菜单中显示"
         target.key() == DropTools.SHELF -> "在模块内暂存文字或图片"
-        target.key() == DropTools.OCR -> "松手后在本机提取图片文字"
-        target.key() == DropTools.QR -> "松手后识别二维码，链接需手动打开"
+        target.key() == DropTools.RECOGNIZE -> when {
+            !settings.isTargetVisible(DropTools.RECOGNIZE) -> "开启后在本机提取文字和识别二维码"
+            !settings.isTargetVisible(DropTools.QR) -> "沿用旧设置，只提取文字。关闭再开启可恢复扫码。"
+            !settings.isTargetVisible(DropTools.OCR) -> "沿用旧设置，只扫码。关闭再开启可恢复提取文字。"
+            else -> "在本机提取文字、识别二维码，网页需手动打开"
+        }
         else -> {
         target.component?.let { component ->
             component.className
@@ -2449,6 +2428,15 @@ private fun drawableBitmap(drawable: Drawable?, squareSizePx: Int? = null): Bitm
     }
 }
 
+internal fun DragShareSettings.withDragMode(mode: DragMode): DragShareSettings {
+    if (mode == DragMode.current(this)) return this
+    require(!mode.legacy)
+    return copySettings(
+        this, previewTrigger = DragShareSettings.PREVIEW_EDGE,
+        quickDrag = mode == DragMode.HORIZONTAL, holdDrag = mode == DragMode.HOLD,
+    )
+}
+
 private fun copySettings(
     current: DragShareSettings,
     colorMode: Int = current.colorMode,
@@ -2480,7 +2468,6 @@ private fun copySettings(
     logDestination: Int = current.logDestination,
     sharedCopyLocation: Int = current.sharedCopyLocation,
     previewTrigger: Int = current.previewTrigger,
-    previewDistanceDp: Int = current.previewDistanceDp,
     accessibilitySkipEditableControls: Boolean = current.accessibilitySkipEditableControls,
     pauseUntilMillis: Long = current.pauseUntilMillis,
     recentImage: String = current.recentImage,
@@ -2525,7 +2512,7 @@ private fun copySettings(
     logDestination,
     sharedCopyLocation,
     previewTrigger,
-    previewDistanceDp,
+    current.previewDistanceDp,
     accessibilitySkipEditableControls,
     pauseUntilMillis,
     recentImage,

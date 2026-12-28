@@ -93,7 +93,7 @@ internal object CustomActions {
     fun targets(context: Context, encoded: String, text: String): List<ShareTarget> {
         val rules = visibleRules(encoded, text)
         if (rules.isEmpty()) return emptyList()
-        val badge = QuickMenu.badge(context, "搜")
+        val badge = ActionIcon.CUSTOM.drawable(context)
         return rules.map { rule ->
             ShareTarget.action(rule.key, rule.name, badge.constantState?.newDrawable(context.resources) ?: badge)
         }

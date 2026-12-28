@@ -1,50 +1,26 @@
 package com.leaf.hyperdragshare.codex
 
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
@@ -55,10 +31,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -75,46 +48,40 @@ class ScanActivity : ComponentActivity() {
             return
         }
 
+        val prefs = DragShareSettings.readLocal(this)
+        val modes = ScanMode.enabled(prefs, intent.getStringExtra("scan_mode"))
+        if (modes.isEmpty()) {
+            finish()
+            return
+        }
         val factory = viewModelFactory { initializer { ScanSession() } }
         val session = ViewModelProvider(this, factory)[ScanSession::class.java]
         val resolver = applicationContext.contentResolver
-        val initialMode = if (intent.getStringExtra("scan_mode") == "qr") ScanMode.QR else ScanMode.OCR
-        session.start(resolver, image, initialMode)
-
-        val dark = DragShareSettings.readLocal(this).colorMode == DragShareSettings.COLOR_DARK
+        session.start(resolver, image, modes)
+        setRecentsScreenshotEnabled(false)
+        val dark = prefs.colorMode == DragShareSettings.COLOR_DARK
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
         setContent {
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-                val mode = session.mode
-                ScanScreen(
-                    mode = mode,
-                    result = session.result,
-                    onMode = { session.select(resolver, image, it) },
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF79D6B2))
+                else lightColorScheme(primary = Color(0xFF137A5A))) {
+                ScanSheet(
+                    results = session.results,
+                    suggest = prefs.suggestions,
                     onRetry = { session.retry(resolver, image) },
-                    onEdit = { session.edit(mode, it) },
-                    onCopy = ::copyText,
+                    onEdit = session::edit,
+                    onCopy = { text ->
+                        runCatching { copyPrivateText(this, "图片识别结果", text) }
+                            .onFailure { toast("无法复制识别结果") }
+                    },
                     onShare = ::shareText,
-                    onOpenLink = ::openLink,
+                    onAction = ::openAction,
                     onBack = ::finish,
                 )
             }
-        }
-    }
-
-    private fun copyText(text: String) {
-        val clip = ClipData.newPlainText("图片识别结果", text)
-        clip.description.extras = PersistableBundle().apply {
-            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-        }
-        try {
-            val clipboard = checkNotNull(getSystemService(ClipboardManager::class.java))
-            clipboard.setPrimaryClip(clip)
-        } catch (_: Exception) {
-            toast("无法复制识别结果")
         }
     }
 
@@ -126,11 +93,15 @@ class ScanActivity : ComponentActivity() {
         }
     }
 
-    private fun openLink(uri: Uri) {
+    private fun openAction(action: SuggestedAction) {
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+            val intent = if (action.kind == SuggestedAction.Kind.LINK) {
+                val uri = scanWebLink(action.value) ?: return
+                Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+            } else action.intent() ?: return
+            startActivity(intent)
         } catch (_: Exception) {
-            toast("无法打开网页")
+            toast("没有可处理此操作的应用")
         }
     }
 
@@ -139,146 +110,133 @@ class ScanActivity : ComponentActivity() {
     }
 }
 
-private enum class ScanMode(val label: String, val emptyMessage: String) {
-    OCR("识别文字", "图片中未识别到文字"),
-    QR("识别二维码", "图片中未识别到二维码内容"),
-}
-
-private sealed interface ScanResult {
-    data object Working : ScanResult
-    data object Empty : ScanResult
-    data class Failure(val message: String) : ScanResult
-    data class Ready(val text: String) : ScanResult
-}
-
 private class ScanSession : ViewModel() {
-    private val results = mutableStateMapOf<ScanMode, ScanResult>()
-    private val processing = Mutex()
+    private val state = mutableStateMapOf<ScanMode, ScanResult>()
+    val results: Map<ScanMode, ScanResult> get() = state
 
-    var mode by mutableStateOf(ScanMode.OCR)
-        private set
-
-    val result: ScanResult
-        get() = results[mode] ?: ScanResult.Working
-
-    fun start(resolver: ContentResolver, image: Uri, initialMode: ScanMode) {
-        if (results.isEmpty()) select(resolver, image, initialMode)
-    }
-
-    fun select(resolver: ContentResolver, image: Uri, mode: ScanMode) {
-        this.mode = mode
-        if (mode in results) return
-        results[mode] = ScanResult.Working
-        viewModelScope.launch {
-            results[mode] = processing.withLock {
-                withContext(Dispatchers.IO) { scan(resolver, image, mode) }
-            }
-        }
+    fun start(resolver: ContentResolver, image: Uri, modes: List<ScanMode>) {
+        if (state.isEmpty()) run(resolver, image, modes)
     }
 
     fun retry(resolver: ContentResolver, image: Uri) {
-        if (result !is ScanResult.Failure) return
-        results.remove(mode)
-        select(resolver, image, mode)
+        if (state.values.any { it == ScanResult.Working }) return
+        run(resolver, image, ScanMode.entries.filter { state[it] is ScanResult.Failure })
+    }
+
+    private fun run(resolver: ContentResolver, image: Uri, modes: List<ScanMode>) {
+        modes.forEach { state[it] = ScanResult.Working }
+        viewModelScope.launch(Dispatchers.IO) {
+            recognizeImage(modes, { LocalScanner.loadImage(resolver, image) }) { mode, result ->
+                withContext(Dispatchers.Main.immediate) { state[mode] = result }
+            }
+        }
     }
 
     fun edit(mode: ScanMode, text: String) {
-        results[mode] = ScanResult.Ready(text)
-    }
-
-    private fun scan(resolver: ContentResolver, image: Uri, mode: ScanMode): ScanResult {
-        return try {
-            val bitmap = LocalScanner.loadImage(resolver, image)
-            try {
-                val text = when (mode) {
-                    ScanMode.OCR -> LocalScanner.recognize(bitmap)
-                    ScanMode.QR -> LocalScanner.decodeQr(bitmap)
-                }
-                if (text.isNullOrBlank()) ScanResult.Empty else ScanResult.Ready(text)
-            } finally {
-                bitmap.recycle()
-            }
-        } catch (_: IOException) {
-            ScanResult.Failure("无法读取图片，可能已过期")
-        } catch (_: Exception) {
-            ScanResult.Failure("识别失败，请重试")
-        }
+        if (state[mode] is ScanResult.Ready) state[mode] = ScanResult.Ready(text)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ScanScreen(
-    mode: ScanMode,
-    result: ScanResult,
-    onMode: (ScanMode) -> Unit,
+internal fun ScanSheet(
+    results: Map<ScanMode, ScanResult>,
+    suggest: Boolean,
     onRetry: () -> Unit,
-    onEdit: (String) -> Unit,
+    onEdit: (ScanMode, String) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
-    onOpenLink: (Uri) -> Unit,
+    onAction: (SuggestedAction) -> Unit,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Scaffold(
-        modifier = Modifier.imePadding(),
-        topBar = {
-            TopAppBar(
-                title = { Text("图片识别") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+    val context = LocalContext.current
+    val icon = remember(context) { ActionIcon.RECOGNIZE.drawable(context).bitmap.asImageBitmap() }
+    val available = ScanMode.entries.filter { results[it] is ScanResult.Ready }
+    val working = results.values.any { it == ScanResult.Working }
+    val failure = results.values.filterIsInstance<ScanResult.Failure>().firstOrNull()
+    var selected by rememberSaveable { mutableStateOf<ScanMode?>(null) }
+    val mode = selected?.takeIf { it in available } ?: available.firstOrNull()
+    // Keep the result being read or edited if a retried QR scan finishes after OCR.
+    if (mode != null && selected != mode) SideEffect { selected = mode }
+    val current = results[mode] as? ScanResult.Ready
+    ModalBottomSheet(
+        onDismissRequest = onBack,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier.fillMaxWidth().fillMaxHeight(0.54f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Image(icon, contentDescription = null, modifier = Modifier.size(32.dp))
+                val title = when {
+                    available.size > 1 -> "识别结果"
+                    mode != null -> mode.title
+                    else -> "图片识别"
+                }
+                Text(title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
+                if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                IconButton(onClick = onBack) { Icon(Icons.Rounded.Close, contentDescription = "关闭") }
+            }
+            if (available.size > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    available.forEach { item ->
+                        FilterChip(selected = mode == item, onClick = { selected = item }, label = { Text(item.title) })
                     }
-                },
-            )
-        },
-    ) { insets ->
-        Column(Modifier.fillMaxWidth().padding(insets)) {
-            PrimaryTabRow(selectedTabIndex = mode.ordinal) {
-                ScanMode.entries.forEach { item ->
-                    Tab(selected = mode == item, onClick = { onMode(item) }, text = { Text(item.label) })
                 }
             }
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                when (result) {
-                    ScanResult.Working -> Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(24.dp))
-                        Text("正在离线识别…")
+            if (mode != null && current != null) {
+                key(mode) {
+                    OutlinedTextField(
+                        value = current.text,
+                        onValueChange = { onEdit(mode, it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("可编辑") },
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+                }
+                val action = remember(mode, current.text, suggest) {
+                    scanAction(mode, current.text, suggest)
+                }
+                val enabled = current.text.isNotBlank()
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { onCopy(current.text) }, enabled = enabled) { Text("复制") }
+                    OutlinedButton(onClick = { onShare(current.text) }, enabled = enabled) { Text("分享") }
+                    if (action != null) TextButton(onClick = { onAction(action) }) {
+                        Text(if (action.kind == SuggestedAction.Kind.LINK) "打开网页" else action.kind.label)
                     }
-                    ScanResult.Empty -> Text(mode.emptyMessage)
-                    is ScanResult.Failure -> {
-                        Text(result.message)
-                        TextButton(onClick = onRetry) { Text("重试") }
-                    }
-                    is ScanResult.Ready -> {
-                        OutlinedTextField(
-                            value = result.text,
-                            onValueChange = onEdit,
-                            label = { Text("识别结果") },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 5,
-                            maxLines = 12,
-                        )
-                        val hasText = result.text.isNotBlank()
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { onCopy(result.text) }, enabled = hasText) { Text("复制") }
-                            OutlinedButton(onClick = { onShare(result.text) }, enabled = hasText) {
-                                Text("分享")
-                            }
-                        }
-                        val link = if (mode == ScanMode.QR) scanWebLink(result.text) else null
-                        if (link != null) {
-                            TextButton(onClick = { onOpenLink(link) }) { Text("打开网页") }
-                        }
-                    }
+                }
+            } else if (working) {
+                Text("正在本机识别…")
+            } else if (failure == null) {
+                Text(emptyScanMessage(results.keys))
+            }
+            if (failure != null && !working) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(failure.message, Modifier.weight(1f))
+                    TextButton(onClick = onRetry) { Text("重试") }
                 }
             }
         }
+    }
+}
+
+/** At most one local suggestion. Never reinterpret an arbitrary QR payload as another action. */
+internal fun scanAction(mode: ScanMode, text: String, suggest: Boolean): SuggestedAction? {
+    if (mode == ScanMode.QR) {
+        return scanWebLink(text)?.let { SuggestedAction(SuggestedAction.Kind.LINK, it.toString()) }
+    }
+    if (!suggest) return null
+    val action = SmartActions.detect(text).firstOrNull() ?: return null
+    return when (action.kind) {
+        SuggestedAction.Kind.DIAL, SuggestedAction.Kind.MAP, SuggestedAction.Kind.CALENDAR -> action
+        SuggestedAction.Kind.LINK -> action.takeIf { scanWebLink(text) != null && it.value == text.trim() }
+        else -> null
     }
 }
 
@@ -289,7 +247,7 @@ internal fun scanWebLink(value: String): Uri? {
     } catch (_: URISyntaxException) {
         return null
     }
-    if (parsed.rawAuthority.isNullOrEmpty() ||
+    if (parsed.rawAuthority.isNullOrEmpty() || parsed.rawUserInfo != null ||
         (!parsed.scheme.equals("http", ignoreCase = true) && !parsed.scheme.equals("https", ignoreCase = true))
     ) return null
 

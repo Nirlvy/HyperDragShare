@@ -885,7 +885,11 @@ internal class DragShareSettings(
     fun accessibilityTouchSlopMultiplier(): Float =
         accessibilityRecognitionSensitivityPercent / 100f
 
-    fun isTargetVisible(key: String?): Boolean = key != null && !hiddenTargetKeys.contains(key)
+    fun isTargetVisible(key: String?): Boolean = when (key) {
+        null -> false
+        DropTools.OCR, DropTools.QR -> key !in hiddenTargetKeys && DropTools.RECOGNIZE !in hiddenTargetKeys
+        else -> key !in hiddenTargetKeys
+    }
 
     companion object {
         const val PREVIEW_IMMEDIATE = 0
@@ -1402,6 +1406,11 @@ internal class DragShareSettings(
             if (hidden.remove(TARGET_COPY)) {
                 hidden.add(TARGET_COPY_TEXT)
                 hidden.add(TARGET_COPY_IMAGE)
+            }
+            if (DropTools.OCR in hidden && DropTools.QR in hidden) {
+                hidden.remove(DropTools.OCR)
+                hidden.remove(DropTools.QR)
+                hidden.add(DropTools.RECOGNIZE)
             }
             return hidden
         }

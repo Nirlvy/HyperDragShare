@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.10`，`versionCode 95`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.11`，`versionCode 96`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -132,21 +132,31 @@
 19. 先过滤隐藏入口，再依次应用图文排序、固定与最近使用。缓存只保留应用元数据和图标工厂。
     文字推荐仅做本地判断，必须等用户选中并松手后才交给其他应用。最近记录只保存组件名。
     “更多”选择器不对外导出。创建一次性 PendingIntent 和记录最近应用都要校验调用方 UID。
-    图片在用户选定具体应用后才能按设置发布公共副本。
+    图片在用户选定具体应用后才能按设置发布公共副本。窄屏在首屏保留“更多”和可容纳的常用应用。
+    识图扫码与暂存共用半屏结果界面，按旧隐藏设置分别控制本机识别项。命中网页须明确点按才能打开。
+    回归见 `MenuViewportTest`、`PickerTargetsTest`、`ActionIconTest` 和 `ImageRecognitionTest`。
 
-20. 横拖优先只在无障碍模式生效，须同时确认长按与横向移动。不得因静止、竖滑或迟到回调启动截图、
-    识字、拖拽或背景锁。恢复原设置时保留原取词方式。相关测试见 `LongPressGestureDetectorTest`
+20. 首页只提供“拖到边缘”“按住横拖”“长按 3 秒”。旧手势保留至用户确认改选，保留单独应用规则。
+    横拖只在无障碍模式生效，须同时确认长按与横向移动。不得因静止、竖滑或迟到回调启动截图、
+    识字、拖拽或背景锁。图片及视频仅取边界明确的局部。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
     和 `QuickDragTest`。暂存、扫码、自定义动作分别见 `ShelfStoreTest`、`LocalScannerTest`、
     `ScanWebLinkTest` 和 `CustomActionsTest`。
 
-21. “长按 3 秒拖动”只在用户选择后启用。预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
+21. “长按 3 秒”只在用户选择后启用。预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
     满 3 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
     仅在原内容已锁定且稳定按住 2.5 秒后允许提前起拖，确认时间仍为 3 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
     已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。按窗口类型和编号排除自身预览。
     丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
     回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
 
+22. 无障碍手势取得有效内容后，已注入的传送门才可跳过本次重复浮卡。只查询当前是否已接管的布尔值。
+    暂停、退出、换指或超时须恢复。不得关闭其他应用菜单或强行撤走已显示的卡片。
+    回归见 `PortalHostFloatWindowSuppressionTest` 和 `HoldDragServiceTest`。
+
 ## 代码地图
+
+- `DragMode.kt` 负责首页手势和旧设置兼容。`PortalCardGuard.kt` 维护模块进程内当前的手势标记。
+- `ActionIcon.kt` 为内置操作提供图标。`ImageRecognition.kt` 负责识别项与结果，`ScanActivity.kt` 显示半屏面板。
 
 - `QuickMenu.kt`、`TargetCache.kt`、`MoreTargetsActivity.kt` 和 `SmartActions.kt` 负责精简菜单、图标缓存、搜索选择器和文字操作建议。
 
@@ -205,7 +215,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 258 个单元测试。本地调试 APK 输出到
+当前有 296 个单元测试。半屏布局与结果切换见 `ScanSheetTest`，使用 API 35 的合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

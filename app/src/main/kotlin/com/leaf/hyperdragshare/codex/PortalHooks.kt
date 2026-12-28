@@ -160,8 +160,11 @@ internal object PortalHooks {
         )
         intercept(target, Hooker { chain ->
             val suppress = try {
-                val current = controller
-                current != null && current.shouldSuppressPortalHostFloatWindow()
+                // In accessibility mode the portal input controller is intentionally stopped.
+                // Query at the existing card hook only. A missing or older provider passes through.
+                controller?.shouldSuppressPortalHostFloatWindow()
+                    ?: (portalContext ?: portalApplicationContext)?.let(PortalCardGuard::shouldSkip)
+                    ?: false
             } catch (error: Throwable) {
                 log("unable to decide host float window suppression", error)
                 false

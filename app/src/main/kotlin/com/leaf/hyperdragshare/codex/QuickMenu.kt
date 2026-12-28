@@ -35,8 +35,63 @@ internal data class MenuAlias(val name: String, val glyph: String) {
     }
 }
 
+/** Shares pixel rounding with the overlay so the last visible drop target fits in full. */
+internal class MenuViewport private constructor(
+    val slots: Int,
+    private val usableWidth: Int,
+    private val preferredWidth: Int,
+    val compactSide: Boolean = false,
+) {
+    val rowHeightDp get() = if (compactSide) SHORT_ROW_DP else ROW_DP
+
+    fun itemWidth(count: Int): Int =
+        minOf(preferredWidth, usableWidth / count.coerceIn(1, slots)).coerceAtLeast(1)
+
+    companion object {
+        private const val ROW_DP = 84
+        private const val SHORT_ROW_DP = 50
+
+        fun measure(
+            settings: DragShareSettings,
+            width: Int,
+            height: Int,
+            vertical: Boolean,
+            density: Float,
+            fontScale: Float,
+        ): MenuViewport {
+            fun px(dp: Int) = (dp * density).roundToInt().coerceAtLeast(1)
+            val portal = settings.uiStyle == DragShareSettings.STYLE_PORTAL
+            val padding = px(when {
+                portal -> 10
+                settings.isModernStyle() -> 6
+                else -> 4
+            }) * 2
+            val preferred = px(if (portal) 78 else 76)
+            if (!settings.compactMenu) return MenuViewport(Int.MAX_VALUE, Int.MAX_VALUE, preferred)
+            if (settings.uiStyle == DragShareSettings.STYLE_CIRCLE) {
+                return MenuViewport(CircleMenuOverlayView.MAX_ITEMS, Int.MAX_VALUE, preferred)
+            }
+            if (vertical && !portal) {
+                val available = height - padding
+                // In landscape, put the icon beside its label to keep a recipient visible.
+                val compactSide = available < px(ROW_DP) * 5
+                val itemHeight = px(if (compactSide) SHORT_ROW_DP else ROW_DP)
+                return MenuViewport((available / itemHeight).coerceAtLeast(1), Int.MAX_VALUE, preferred, compactSide)
+            }
+            val available = (width - padding).coerceAtLeast(1)
+            val minimum = px(when {
+                portal -> 59
+                fontScale > 1.3f -> 56
+                else -> 54
+            })
+            return MenuViewport((available / minimum).coerceAtLeast(1), available, preferred)
+        }
+    }
+}
+
 internal object QuickMenu {
-    const val SLOTS = 6
+    const val SLOTS = 6 // Pin limit also used by existing settings.
+    private const val DEFAULT_APPS = 4
     const val MORE = "builtin:more"
 
     fun decorate(context: Context?, item: ShareTarget, settings: DragShareSettings): ShareTarget {
@@ -45,14 +100,30 @@ internal object QuickMenu {
         return ShareTarget(item.component, alias.name.ifBlank { item.label?.toString().orEmpty() }, icon)
     }
 
+    fun textActions(context: Context, settings: DragShareSettings, text: String?): List<ShareTarget> {
+        if (text.isNullOrBlank()) return emptyList()
+        val custom = CustomActions.targets(context, settings.customActions, text)
+        val suggested = if (settings.suggestions && custom.size < 2) {
+            runCatching { SmartActions.targets(context, text) }.getOrDefault(emptyList())
+        } else emptyList()
+        return (custom + suggested).take(2)
+    }
+
     fun arrange(
         context: Context?,
         ordered: List<ShareTarget>,
         settings: DragShareSettings,
         image: Boolean,
         actions: List<ShareTarget>,
+        visibleSlots: Int = Int.MAX_VALUE,
     ): List<ShareTarget> {
         val apps = ordered.filterNot { it.isBuiltIn() }.associateBy { it.key() }
+        val tools = ordered.filter { it.key() == DropTools.SHELF }
+        val primary = ordered.filter { it.isBuiltIn() && it.key() != DropTools.SHELF }
+        val free = (visibleSlots - primary.size).coerceAtLeast(0)
+        val more = settings.compactMenu && (tools.isNotEmpty() || actions.isNotEmpty() ||
+            apps.size > minOf(free, DEFAULT_APPS))
+        val appLimit = minOf(DEFAULT_APPS, if (more) (free - 1).coerceAtLeast(0) else free)
         val chosen = linkedMapOf<String, ShareTarget>()
         fun select(key: String?) {
             val item = apps[key] ?: return
@@ -61,42 +132,45 @@ internal object QuickMenu {
         settings.pinnedFor(image).forEach(::select)
         val pinnedCount = chosen.size
         if (settings.showRecent && settings.compactMenu) {
-            val limit = minOf(SLOTS, chosen.size + 2)
+            val limit = minOf(appLimit, chosen.size + 2)
             for (key in settings.recentFor(image)) {
                 if (chosen.size >= limit) break
                 select(key)
             }
         }
         for (key in apps.keys) {
-            if (settings.compactMenu && chosen.size >= SLOTS) break
+            if (settings.compactMenu && chosen.size >= appLimit) break
             select(key)
         }
         return buildList {
-            // Keep previously pinned app positions stable as tools are added or hidden.
-            addAll(ordered.filter { it.isBuiltIn() && it.key() !in DropTools.keys })
+            addAll(primary)
             val displayed = chosen.values.map { decorate(context, it, settings) }
             addAll(displayed.take(pinnedCount))
-            addAll(ordered.filter { it.key() in DropTools.keys })
-            addAll(actions.take(2))
+            if (!settings.compactMenu) {
+                addAll(tools)
+                addAll(actions.take(2))
+            }
             addAll(displayed.drop(pinnedCount))
-            if (apps.size > chosen.size) {
-                add(ShareTarget.action(MORE, "更多", context?.let { badge(it, "•••") }))
+            if (more) {
+                // On a narrow display extra pinned apps can scroll, but More is always in reach.
+                val index = minOf(size, visibleSlots.coerceAtLeast(1) - 1)
+                add(index, ShareTarget.action(MORE, "更多", context?.let { ActionIcon.MORE.drawable(it) }))
             }
         }
     }
 
-    fun badge(context: Context, glyph: String): BitmapDrawable {
+    private fun badge(context: Context, glyph: String): BitmapDrawable {
         val size = (48f * context.resources.displayMetrics.density).roundToInt().coerceIn(36, 216)
         val bitmap = createBitmap(size, size)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (glyph == "•••") 0xFF687688.toInt() else 0xFF227C73.toInt()
+            color = 0xFF227C73.toInt()
         }
         val w = size.toFloat()
         canvas.drawRoundRect(RectF(0f, 0f, w, w), w * 0.28f, w * 0.28f, paint)
         paint.color = Color.WHITE
         paint.typeface = Typeface.DEFAULT_BOLD
-        paint.textSize = w * if (glyph == "•••") 0.42f else 0.55f
+        paint.textSize = w * 0.55f
         paint.textAlign = Paint.Align.CENTER
         canvas.drawText(glyph, w / 2, (w - paint.ascent() - paint.descent()) / 2, paint)
         return bitmap.toDrawable(context.resources)

@@ -14,14 +14,10 @@ internal object QuickDragRegion {
         density: Float,
         settings: DragShareSettings,
     ): AccessibilityCandidateSelector.Selection? {
-        val selected = if (settings.holdDrag) {
-            HoldMediaRegion.select(selection, nodes, x, y, width, height, density, settings)
-        } else {
-            selection
-        }
-        if (!settings.usesDragOverride || !settings.imageSharingEnabled ||
-            (selected != null && !selected.isImage())
-        ) return selected
+        if (!settings.usesDragOverride) return selection
+        // Both gestures target what is under the finger. Only the timing of capture differs.
+        val selected = HoldMediaRegion.select(selection, nodes, x, y, width, height, density, settings)
+        if (!settings.imageSharingEnabled || (selected != null && !selected.isImage())) return selected
 
         fun isLine(b: Rect): Boolean =
             b.left >= 0 && b.top >= 0 && b.right <= width && b.bottom <= height &&
@@ -31,8 +27,8 @@ internal object QuickDragRegion {
         // Some apps expose a long-clickable custom leaf without text or an image role.
         // Never infer a rectangular crop from the touch alone.
         val item = selected?.candidate?.takeIf { candidate ->
-            !settings.holdDrag || (!candidate.sourcePackage.isNullOrBlank() &&
-                (candidate.strongImage || (candidate.leaf && isLine(candidate.bounds))))
+            !candidate.sourcePackage.isNullOrBlank() &&
+                (candidate.strongImage || (candidate.leaf && isLine(candidate.bounds)))
         } ?: nodes.asSequence().filter { n ->
             n.visible && n.leaf && n.longClickable && !n.editable && !n.password &&
                 !n.packageName.isNullOrBlank() && n.text.isNullOrBlank() && n.contentDescription.isNullOrBlank() &&
@@ -40,7 +36,7 @@ internal object QuickDragRegion {
                 n.className.orEmpty().let { it.endsWith("Layout") || it.endsWith("ViewGroup") }
         }.minByOrNull { it.bounds.width().toLong() * it.bounds.height() }?.let {
             AccessibilityCandidate(AccessibilityCandidate.Kind.IMAGE_REGION, it, null, false)
-        } ?: return if (settings.holdDrag) null else selected
+        } ?: return null
         val region = item.bounds
         if (nodes.any { n ->
                 n.visible && (n.password || n.editable || n.className.orEmpty().endsWith("EditText")) &&

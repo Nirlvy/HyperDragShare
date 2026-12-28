@@ -197,7 +197,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 if (AppRule.resolve(settings, source) == AppRule.OFF) {
                     return AccessibilityCandidateSelector.Selection(null)
                 }
-                if (settings.holdDrag && source.isNullOrBlank()) {
+                if (settings.usesDragOverride && source.isNullOrBlank()) {
                     return AccessibilityCandidateSelector.Selection(null)
                 }
                 val snapshots = snapshotTree(windowRoot.root, windowRoot.layer)
@@ -230,7 +230,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 )
                 if (selection != null) {
                     val candidate = selection.candidate
-                    if (settings.holdDrag && candidate?.sourcePackage != source) {
+                    if (settings.usesDragOverride && candidate?.sourcePackage != source) {
                         return AccessibilityCandidateSelector.Selection(null)
                     }
                     if (AccessibilityBlacklist.isBlocked(this, settings, candidate?.sourcePackage)) {
@@ -282,7 +282,7 @@ class DragShareAccessibilityService : AccessibilityService() {
             OverlayWindowPolicy.accessibility(),
         )
         controller = activeController
-        val activeScreenshotter = AccessibilityScreenshotter(this, executor, exactRegion = settings.holdDrag)
+        val activeScreenshotter = AccessibilityScreenshotter(this, executor, exactRegion = settings.usesDragOverride)
         screenshotter = activeScreenshotter
         val input = RootTouchSource(
             applicationContext,
@@ -358,7 +358,7 @@ class DragShareAccessibilityService : AccessibilityService() {
             recycleNode(activeRoot)
         }
         // Never sample a window behind a blocked, empty or unavailable foreground app.
-        if (settings.holdDrag) return result
+        if (settings.usesDragOverride) return result
         var windows: List<AccessibilityWindowInfo?>?
         try {
             windows = getWindows()

@@ -22,13 +22,12 @@ internal class AccessibilityContentCaptureSource(
     private val gestureDetector: LongPressGestureDetector
     private val quickDrag: Boolean
     private val holdDrag: Boolean
+    private val cardOwner = Any()
     @Volatile private var diagnostic: HoldDiagnostics? = null
     @Volatile private var origin: HoldOrigin? = null
-    @Volatile private var sceneAtHold = 0L
+    private fun sameScene() = !quickDrag || origin?.matchesScene(service.sceneGeneration) == true
 
-    private fun sameScene() = !quickDrag || service.sceneGeneration == sceneAtHold
-
-    private fun canSample(id: Long): Boolean = !holdDrag ||
+    private fun canSample(id: Long): Boolean = (!holdDrag && !quickDrag) ||
         origin?.canSample(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
 
     fun onWindowChanged(pkg: String?, removedWindow: Int = -1) {
@@ -67,13 +66,12 @@ internal class AccessibilityContentCaptureSource(
                         inputReady()
 
                 override fun onPressStarted(gestureId: Long, downAt: Long) {
-                    if (holdDrag) origin = HoldOrigin(gestureId, downAt, service.sceneGeneration)
+                    if (holdDrag || quickDrag) origin = HoldOrigin(gestureId, downAt, service.sceneGeneration)
                 }
 
                 override fun onLongPress(gestureId: Long, stableX: Float, stableY: Float) {
                     service.trace("gesture=" + gestureId + " long press accepted")
                     diagnostic?.mark(gestureId, Outcome.LOOKUP)
-                    sceneAtHold = service.sceneGeneration
                     captureAt(gestureId, stableX, stableY, false)
                 }
 
@@ -82,6 +80,7 @@ internal class AccessibilityContentCaptureSource(
                 }
 
                 override fun onGestureCancelled(gestureId: Long) {
+                    PortalCardGuard.release(cardOwner, gestureId)
                     origin = null
                     service.trace("gesture=" + gestureId + " cancelled")
                     screenshotter.cancelAll()
@@ -105,7 +104,10 @@ internal class AccessibilityContentCaptureSource(
         }
         val before = gestureDetector.state()
         gestureDetector.onPointerEvent(action, x, y, eventTime)
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) origin = null
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            PortalCardGuard.release(cardOwner)
+            origin = null
+        }
         val after = gestureDetector.state()
         if (action == MotionEvent.ACTION_DOWN) {
             diagnostic?.start(gestureDetector.currentGestureId(), after == LongPressGestureDetector.State.PENDING_LONG_PRESS)
@@ -127,6 +129,7 @@ internal class AccessibilityContentCaptureSource(
 
     fun cancel() {
         gestureDetector.cancel()
+        PortalCardGuard.release(cardOwner)
         screenshotter.cancelAll()
         controller.cancelActiveSession()
     }
@@ -198,6 +201,7 @@ internal class AccessibilityContentCaptureSource(
 
     private fun fail(id: Long, reason: Outcome) {
         if (!gestureDetector.isCapturing(id)) return
+        PortalCardGuard.release(cardOwner, id)
         diagnostic?.mark(id, reason)
         gestureDetector.captureFailed(id)
     }
@@ -273,7 +277,7 @@ internal class AccessibilityContentCaptureSource(
             gestureDetector.captureFailed(id)
             return
         }
-        if (holdDrag) {
+        if (holdDrag || quickDrag) {
             val frozen = origin?.freeze(
                 id, service.sceneGeneration, SystemClock.uptimeMillis(), content.sourcePackage,
             ) == true
@@ -282,9 +286,17 @@ internal class AccessibilityContentCaptureSource(
                 fail(id, Outcome.UNSTABLE)
                 return
             }
+        }
+        if (holdDrag) {
             diagnostic?.mark(id, Outcome.HELD)
             service.trace("gesture=$id original content retained kind=${content.kind}")
-            gestureDetector.afterIntent(id, onDiscard = content::recycleIfOwned) {
+            synchronized(gestureDetector) {
+                if (gestureDetector.isCapturing(id)) PortalCardGuard.claim(cardOwner, id)
+            }
+            gestureDetector.afterIntent(id, onDiscard = {
+                PortalCardGuard.release(cardOwner, id)
+                content.recycleIfOwned()
+            }) {
                 mainHandler.post { present(id, content, x, y, tryOcr) }
             }
         } else {
@@ -304,6 +316,7 @@ internal class AccessibilityContentCaptureSource(
             !settings.imageSharingEnabled || settings.isAccessibilityPackageBlacklisted(content.sourcePackage) ||
             !AppRule.resolve(settings, content.sourcePackage).allows(true)
         ) {
+            PortalCardGuard.release(cardOwner, id)
             content.recycleIfOwned()
             return
         }
@@ -316,6 +329,7 @@ internal class AccessibilityContentCaptureSource(
         try {
             classifierExecutor.execute {
                 if (!gestureDetector.isCapturing(id) || !sameScene()) {
+                    PortalCardGuard.release(cardOwner, id)
                     content.recycleIfOwned()
                     return@execute
                 }
@@ -325,6 +339,7 @@ internal class AccessibilityContentCaptureSource(
                 mainHandler.post { showCapturedContent(id, text ?: content, x, y) }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
+            PortalCardGuard.release(cardOwner, id)
             content.recycleIfOwned()
             gestureDetector.captureFailed(id)
         }
@@ -341,17 +356,23 @@ internal class AccessibilityContentCaptureSource(
             !gestureDetector.isCapturing(gestureId) ||
             !settings.isSharingEnabled(content.isImage()) || settings.quickDrag != quickDrag ||
             settings.holdDrag != holdDrag || !inputReady() ||
-            (holdDrag && AccessibilityBlacklist.isBlocked(service, settings, content.sourcePackage)) ||
+            ((holdDrag || quickDrag) && AccessibilityBlacklist.isBlocked(service, settings, content.sourcePackage)) ||
             !AppRule.resolve(settings, content.sourcePackage).allows(content.isImage()) ||
             settings.isAccessibilityPackageBlacklisted(content.sourcePackage) ||
             !gestureDetector.beginDragging(gestureId)
         ) {
+            PortalCardGuard.release(cardOwner, gestureId)
             content?.recycleIfOwned()
             return
         }
         controller.show(content, stableX, stableY, settings) { gestureDetector.isDragging(gestureId) }
         // Account for movement during classification without moving the original anchor.
         controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY())
+        synchronized(gestureDetector) {
+            if (gestureDetector.isDragging(gestureId) && controller.hasGesture()) {
+                PortalCardGuard.claim(cardOwner, gestureId)
+            } else PortalCardGuard.release(cardOwner, gestureId)
+        }
         diagnostic?.mark(gestureId, when {
             controller.isActive() -> Outcome.SHOWN
             controller.hasGesture() -> Outcome.RULE

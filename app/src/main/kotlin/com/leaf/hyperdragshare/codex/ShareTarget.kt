@@ -38,6 +38,16 @@ internal class ShareTarget private constructor(
     fun isTextSegmentation(): Boolean =
         builtIn && DragShareSettings.TARGET_TEXT_SEGMENTATION == key
 
+    fun dragLabel(compact: Boolean, largeFont: Boolean = false): CharSequence? = when {
+        !compact -> label
+        isCopyToClipboard() -> "复制"
+        isSaveToLocal() -> "保存"
+        isTextSegmentation() -> "分词"
+        key == DropTools.RECOGNIZE && label == "提取文字" -> "提字"
+        key == DropTools.RECOGNIZE && largeFont && label == "识图扫码" -> "识图"
+        else -> label
+    }
+
     companion object {
         fun action(
             key: String,

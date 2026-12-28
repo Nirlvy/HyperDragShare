@@ -90,7 +90,9 @@ class ShelfActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dark = DragShareSettings.readLocal(this).colorMode == DragShareSettings.COLOR_DARK
+        val prefs = DragShareSettings.readLocal(this)
+        val dark = prefs.colorMode == DragShareSettings.COLOR_DARK
+        val canScan = ScanMode.enabled(prefs).isNotEmpty()
         val navigationScrim = android.graphics.Color.TRANSPARENT
         val barStyle = if (dark) SystemBarStyle.dark(navigationScrim)
             else SystemBarStyle.light(navigationScrim, navigationScrim)
@@ -124,7 +126,7 @@ class ShelfActivity : ComponentActivity() {
                     onDelete = { item -> edit { delete(item.id) } },
                     onCopy = ::copy,
                     onShare = { openItem(it, scan = false) },
-                    onScan = { openItem(it, scan = true) },
+                    onScan = if (canScan) ({ openItem(it, scan = true) }) else null,
                 )
             }
         }
@@ -230,8 +232,7 @@ class ShelfActivity : ComponentActivity() {
             if (scan) {
                 startActivity(
                     Intent(this, ScanActivity::class.java)
-                        .putExtra(Intent.EXTRA_STREAM, requireNotNull(image))
-                        .putExtra("scan_mode", "ocr"),
+                        .putExtra(Intent.EXTRA_STREAM, requireNotNull(image)),
                 )
             } else {
                 MoreTargets.open(this, (content as? ShelfContent.Text)?.value, image)
@@ -337,7 +338,7 @@ private fun ShelfScreen(
     onDelete: (ShelfItem) -> Unit,
     onCopy: (ShelfItem) -> Unit,
     onShare: (ShelfItem) -> Unit,
-    onScan: (ShelfItem) -> Unit,
+    onScan: ((ShelfItem) -> Unit)?,
 ) {
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -420,7 +421,7 @@ private fun ShelfScreen(
                             onDelete = { deleteId = item.id },
                             onCopy = { onCopy(item) },
                             onShare = { onShare(item) },
-                            onScan = { onScan(item) },
+                            onScan = onScan?.let { open -> { open(item) } },
                         )
                     }
                 }
@@ -471,7 +472,7 @@ private fun ShelfCard(
     onDelete: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
-    onScan: () -> Unit,
+    onScan: (() -> Unit)?,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val isImage = item.content is ShelfContent.Image
@@ -527,9 +528,9 @@ private fun ShelfCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                if (isImage) {
-                    TextButton(enabled = enabled, onClick = onScan) { Text("识别文字") }
-                } else {
+                if (isImage && onScan != null) {
+                    TextButton(enabled = enabled, onClick = onScan) { Text("识图扫码") }
+                } else if (!isImage) {
                     TextButton(enabled = enabled, onClick = onCopy) { Text("复制") }
                 }
                 TextButton(enabled = enabled, onClick = onShare) { Text("分享") }

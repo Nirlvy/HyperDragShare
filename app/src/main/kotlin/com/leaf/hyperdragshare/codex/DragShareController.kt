@@ -722,19 +722,19 @@ internal class DragShareController(
         }
     }
 
+    private fun menuViewport() = MenuViewport.measure(
+        settings, menuWidth, menuHeight, isVerticalSimpleMenu(),
+        context.resources.displayMetrics.density, context.resources.configuration.fontScale,
+    )
+
     private fun safeQueryTargets(payload: CapturedContent?): List<ShareTarget> {
         return try {
             val queried = ShareTargetRepository.query(context, payload)
             val image = payload?.isImage() == true
             val ordered = ShareTargetRepository.applySettings(context, queried, settings, image)
-            val custom = if (!image && !payload?.text.isNullOrBlank()) {
-                CustomActions.targets(context, settings.customActions, payload?.text.orEmpty())
-            } else emptyList()
-            val actions = if (settings.suggestions && !image && custom.size < 2) {
-                runCatching { SmartActions.targets(context, payload?.text) }.getOrDefault(emptyList())
-            } else emptyList()
+            val actions = if (image) emptyList() else QuickMenu.textActions(context, settings, payload?.text)
             QuickMenu.arrange(context, ordered + DropTools.visible(context, settings, image),
-                settings, image, custom + actions)
+                settings, image, actions, menuViewport().slots)
         } catch (error: Throwable) {
             log("share target query failed", error)
             ArrayList()
@@ -936,6 +936,7 @@ internal class DragShareController(
                 icons,
                 settings,
                 isVerticalSimpleMenu(),
+                menuViewport(),
             )
             modernMenuView = modernMenu
             menuView = modernMenu
@@ -1099,13 +1100,19 @@ internal class DragShareController(
                 )
             }
         } else {
-            val itemWidth = dp(if (portalStyle) 78 else 76)
-            val itemHeight = dp(if (portalStyle) 124 else 84)
-            val iconSize = dp(if (portalStyle) 50 else 44)
+            val viewport = menuViewport()
+            val itemWidth = viewport.itemWidth(shareTargets.size)
+            val itemHeight = dp(if (portalStyle) 124 else viewport.rowHeightDp)
+            val iconSize = dp(when {
+                viewport.compactSide -> 36
+                portalStyle -> if (settings.compactMenu) 48 else 50
+                else -> 44
+            })
+            val largeFont = context.resources.configuration.fontScale > 1.1f
             for (target in shareTargets) {
                 val item = LinearLayout(context)
-                item.orientation = LinearLayout.VERTICAL
-                item.gravity = Gravity.CENTER_HORIZONTAL
+                item.orientation = if (viewport.compactSide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                item.gravity = if (viewport.compactSide) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
                 item.setPadding(
                     dp(if (portalStyle) 5 else 4),
                     dp(if (portalStyle) 8 else 3),
@@ -1122,7 +1129,7 @@ internal class DragShareController(
                 item.addView(icon, LinearLayout.LayoutParams(iconSize, iconSize))
 
                 val label = TextView(context)
-                label.text = target.label
+                label.text = target.dragLabel(settings.compactMenu, largeFont)
                 label.setTextColor(palette.primaryText)
                 label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 label.gravity = Gravity.CENTER
@@ -1143,7 +1150,8 @@ internal class DragShareController(
                 }
                 item.addView(
                     label,
-                    LinearLayout.LayoutParams(
+                    if (viewport.compactSide) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                    else LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         dp(if (portalStyle) 38 else 28),
                     ),

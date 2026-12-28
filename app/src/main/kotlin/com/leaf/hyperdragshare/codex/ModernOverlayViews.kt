@@ -288,6 +288,7 @@ internal class ModernMenuOverlayView(
     private val icons: Map<ShareTarget, Drawable>,
     private val settings: DragShareSettings,
     private val vertical: Boolean,
+    private val viewport: MenuViewport,
 ) : ModernOverlayComposeView(context) {
     private val itemBounds = LinkedHashMap<ShareTarget, androidx.compose.ui.geometry.Rect>()
     private var selectedTargetState by mutableStateOf<ShareTarget?>(null)
@@ -332,14 +333,16 @@ internal class ModernMenuOverlayView(
                             targets.forEachIndexed { index, target ->
                                 ModernShareTarget(
                                     target = target,
+                                    compact = settings.compactMenu,
                                     icon = icons[target],
                                     selected = target === selectedTargetState,
                                     visible = contentVisible,
                                     index = index,
                                     iconOpacity = settings.iconOpacityPercent / 100f,
+                                    compactSide = viewport.compactSide,
                                     modifier = Modifier.size(
-                                        MODERN_MENU_ITEM_WIDTH_DP.dp,
-                                        MODERN_MENU_ITEM_HEIGHT_DP.dp,
+                                        if (viewport.compactSide) 104.dp else MODERN_MENU_ITEM_WIDTH_DP.dp,
+                                        viewport.rowHeightDp.dp,
                                     ),
                                     onBoundsChanged = { itemBounds[target] = it },
                                     onDisposed = { itemBounds.remove(target) },
@@ -347,6 +350,7 @@ internal class ModernMenuOverlayView(
                             }
                         }
                     } else {
+                        val itemWidth = with(LocalDensity.current) { viewport.itemWidth(targets.size).toDp() }
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -357,13 +361,14 @@ internal class ModernMenuOverlayView(
                             targets.forEachIndexed { index, target ->
                                 ModernShareTarget(
                                     target = target,
+                                    compact = settings.compactMenu,
                                     icon = icons[target],
                                     selected = target === selectedTargetState,
                                     visible = contentVisible,
                                     index = index,
                                     iconOpacity = settings.iconOpacityPercent / 100f,
                                     modifier = Modifier.size(
-                                        MODERN_MENU_ITEM_WIDTH_DP.dp,
+                                        itemWidth,
                                         MODERN_MENU_ITEM_HEIGHT_DP.dp,
                                     ),
                                     onBoundsChanged = { itemBounds[target] = it },
@@ -479,12 +484,14 @@ private class ModernRoundedOutlineProvider(context: Context) : ViewOutlineProvid
 @Composable
 private fun ModernShareTarget(
     target: ShareTarget,
+    compact: Boolean,
     icon: Drawable?,
     selected: Boolean,
     visible: Boolean,
     index: Int,
     iconOpacity: Float,
     modifier: Modifier = Modifier,
+    compactSide: Boolean = false,
     onBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit,
     onDisposed: () -> Unit,
 ) {
@@ -535,41 +542,29 @@ private fun ModernShareTarget(
                 animationSpec = tween(140, easing = FastOutSlowInEasing),
                 label = "modern-target-selection",
             )
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }
-                    .then(
-                        if (selected) {
-                            Modifier.squircleBackground(
-                                color = background,
-                                cornerRadius = 12.dp,
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
+            val cell = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }
+                .then(
+                    if (selected) Modifier.squircleBackground(color = background, cornerRadius = 12.dp)
+                    else Modifier,
+                )
+                .padding(vertical = 4.dp)
+            val contents: @Composable () -> Unit = {
                 ModernTargetIcon(
                     target = target,
                     icon = icon,
                     opacity = iconOpacity,
                     modifier = Modifier
-                        .size(MODERN_MENU_ICON_SIZE_DP.dp)
+                        .size(if (compactSide) 36.dp else MODERN_MENU_ICON_SIZE_DP.dp)
                         .graphicsLayer {
                             scaleX = selectedScale
                             scaleY = selectedScale
                         },
                 )
                 androidx.compose.material3.Text(
-                    text = target.label?.toString().orEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp)
-                        .alpha(iconOpacity),
+                    text = target.dragLabel(compact, LocalDensity.current.fontScale > 1.1f)?.toString().orEmpty(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp).alpha(iconOpacity),
                     color = MiuixTheme.colorScheme.onSurfaceContainer,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -577,6 +572,15 @@ private fun ModernShareTarget(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
+            }
+            if (compactSide) {
+                Row(cell.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { contents() }
+            } else {
+                Column(
+                    modifier = cell,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) { contents() }
             }
         }
     }

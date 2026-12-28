@@ -661,7 +661,7 @@ internal class CircleMenuOverlayView(
     private fun dp(value: Int): Int = Math.round(value * resources.displayMetrics.density)
 
     companion object {
-        private const val MAX_ITEMS = 5
+        const val MAX_ITEMS = 5
         const val CONTAINER_SIZE_DP = 300
         private const val ITEM_SIZE_DP = 68
         private const val RADIUS_DP = 112

@@ -70,7 +70,9 @@
             android:name=".ScanActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="${applicationId}.scan" />
+            android:taskAffinity="${applicationId}.scan"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.DragShare.BigBangOverlay" />
         <activity
             android:name=".ShelfActivity"
             android:launchMode="singleTop"

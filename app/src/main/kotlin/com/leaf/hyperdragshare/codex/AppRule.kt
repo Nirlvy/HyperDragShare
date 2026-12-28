@@ -24,6 +24,10 @@ internal enum class AppRule(val title: String) {
         else -> global
     }
 
+    fun choices(): List<AppRule> = entries.filter { it != EDGE && it != DRAG || it == this }
+
+    fun displayTitle(): String = if (this == EDGE || this == DRAG) "旧版 · $title" else title
+
     companion object {
         fun decode(value: String): Map<String, AppRule> = buildMap {
             for (line in value.lineSequence()) {
