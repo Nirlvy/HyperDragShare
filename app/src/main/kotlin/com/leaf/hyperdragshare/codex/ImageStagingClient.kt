@@ -19,7 +19,7 @@ internal object ImageStagingClient {
 
     private const val TAG = "DragShare/Stage"
 
-    const val AUTHORITY = "com.leaf.hyperdragshare.codex.share"
+    const val AUTHORITY = BuildConfig.APPLICATION_ID + ".share"
 
     val BASE_URI: Uri = Uri.parse("content://" + AUTHORITY)
     const val METHOD_STAGE = "stage_image"

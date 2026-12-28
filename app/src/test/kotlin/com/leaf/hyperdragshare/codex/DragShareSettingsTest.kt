@@ -92,7 +92,7 @@ class DragShareSettingsTest {
             DragShareSettings.DEFAULT_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT,
             settings.accessibilityRecognitionSensitivityPercent,
         )
-        assertEquals(DragShareSettings.LOG_LEVEL_INFO, settings.logLevel)
+        assertEquals(DragShareSettings.LOG_LEVEL_DISABLED, settings.logLevel)
         assertEquals(DragShareSettings.LOG_DESTINATION_SYSTEM, settings.logDestination)
         assertEquals(650, settings.resolveAccessibilityLongPressTimeoutMillis(650))
         assertEquals(1f, settings.accessibilityTouchSlopMultiplier(), 0f)
@@ -168,7 +168,7 @@ class DragShareSettingsTest {
             99,
             99,
         )
-        assertEquals(DragShareSettings.LOG_LEVEL_INFO, invalid.logLevel)
+        assertEquals(DragShareSettings.LOG_LEVEL_DISABLED, invalid.logLevel)
         assertEquals(DragShareSettings.LOG_DESTINATION_SYSTEM, invalid.logDestination)
     }
 

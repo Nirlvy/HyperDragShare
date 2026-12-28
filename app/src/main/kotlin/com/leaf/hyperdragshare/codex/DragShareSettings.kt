@@ -129,6 +129,7 @@ internal class DragShareSettings(
     val accessibilityRecognitionSensitivityPercent: Int
 
     val logLevel: Int
+    val debugEnabled: Boolean get() = logLevel == LOG_LEVEL_DEBUG
 
     val logDestination: Int
 
@@ -931,7 +932,7 @@ internal class DragShareSettings(
         const val LOG_LEVEL_DISABLED = 0
         const val LOG_LEVEL_INFO = 1
         const val LOG_LEVEL_DEBUG = 2
-        const val DEFAULT_LOG_LEVEL = LOG_LEVEL_INFO
+        const val DEFAULT_LOG_LEVEL = LOG_LEVEL_DISABLED
 
         const val LOG_DESTINATION_SYSTEM = 0
         const val LOG_DESTINATION_FILE = 1
@@ -954,7 +955,7 @@ internal class DragShareSettings(
 
         /** Change notification only; settings values remain behind the trusted Provider RPC. */
         private const val SETTINGS_URI_VALUE =
-            "content://com.leaf.hyperdragshare.codex.share/settings"
+            "content://" + ImageStagingClient.AUTHORITY + "/settings"
 
         /** Compact overlay retained from the original implementation. */
         const val STYLE_SIMPLE = 0
@@ -1491,12 +1492,9 @@ internal class DragShareSettings(
             )
         }
 
-        private fun normalizeLogLevel(level: Int): Int {
-            if (level == LOG_LEVEL_DISABLED || level == LOG_LEVEL_DEBUG) {
-                return level
-            }
-            return LOG_LEVEL_INFO
-        }
+        // Older builds wrote INFO even without explicit consent to collect diagnostics.
+        private fun normalizeLogLevel(level: Int): Int =
+            if (level == LOG_LEVEL_DEBUG) LOG_LEVEL_DEBUG else LOG_LEVEL_DISABLED
 
         private fun normalizeSharedCopyLocation(location: Int): Int =
             if (location == SHARED_COPY_LOCATION_PUBLIC) {

@@ -29,7 +29,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         override fun run() {
             val source = rootTouchSource
             val ready = runtimeStarted && source != null && source.isReady()
-            AccessibilityRuntimeStatus.setRootInputReady(ready)
+            AccessibilityRuntimeStatus.setRootInputReady(ready, source?.hasReceivedDown() == true)
             if (ready != lastReportedRootReady) {
                 lastReportedRootReady = ready
                 trace("root ready=" + ready)
@@ -73,11 +73,6 @@ class DragShareAccessibilityService : AccessibilityService() {
     private var screenInteractive = true
 
     @Volatile
-    private var foregroundPackage: String? = null
-
-    @Volatile
-    private var windowGeneration = 0
-    @Volatile
     internal var sceneGeneration: Long = 0L
         private set
     private var rootNotReadySince = 0L
@@ -115,21 +110,38 @@ class DragShareAccessibilityService : AccessibilityService() {
         if (event == null) {
             return
         }
-        val packageName = event.packageName
-        foregroundPackage = if (packageName == null) null else packageName.toString()
         val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName == packageName &&
+            controller?.isActive() == true && isPreviewOverlay(event.windowId)
+        ) return
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             sceneGeneration++
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                captureSource?.onWindowChanged(foregroundPackage)
+                captureSource?.onWindowChanged(event.packageName?.toString())
             }
         }
-        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-            type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
-            type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        // A menu can come and go over a still-valid original. Only removal of the
+        // original window itself invalidates a hold within the same application.
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) {
-            windowGeneration++
+            captureSource?.onWindowChanged(null, event.windowId)
+        }
+    }
+
+    // Our own dialog can announce itself after show(). Check only window metadata,
+    // never an event's node tree. A normal activity in this same package still cancels.
+    private fun isPreviewOverlay(id: Int): Boolean {
+        if (id < 0) return false
+        val current = try {
+            windows
+        } catch (_: RuntimeException) {
+            return false
+        } ?: return false
+        return try {
+            current.any { it.id == id && it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+        } finally {
+            current.forEach { recycleWindow(it) }
         }
     }
 
@@ -169,6 +181,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         x: Float,
         y: Float,
         gestureId: Long,
+        origin: HoldOrigin?,
     ): AccessibilityCandidateSelector.Selection? {
         if (!isAccessibilityCaptureEnabled()) {
             trace("gesture=" + gestureId + " selection skipped disabled")
@@ -179,6 +192,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         trace("gesture=" + gestureId + " roots=" + roots.size)
         for (windowRoot in roots) {
             try {
+                origin?.trackWindow(gestureId, windowRoot.root.windowId)
                 val source = windowRoot.root.packageName?.toString()
                 if (AppRule.resolve(settings, source) == AppRule.OFF) {
                     return AccessibilityCandidateSelector.Selection(null)
@@ -501,6 +515,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 val settings = DragShareSettings.readLocal(
                     this@DragShareAccessibilityService,
                 )
+                captureSource?.setDebugEnabled(settings.debugEnabled)
                 if (settings.isPaused()) captureSource?.cancel()
                 if (runtimeStarted &&
                     (

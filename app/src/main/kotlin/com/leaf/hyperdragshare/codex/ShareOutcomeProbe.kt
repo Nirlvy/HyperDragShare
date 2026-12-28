@@ -23,6 +23,13 @@ internal object ShareOutcomeProbe {
         "dumpsys activity activities | grep -m2 -E 'topResumedActivity|mResumedActivity'"
 
     private val pending = AtomicBoolean(false)
+    @Volatile private var activeProcess: Process? = null
+    @Volatile private var activeWorker: Thread? = null
+
+    fun stop() {
+        activeWorker?.interrupt()
+        activeProcess?.destroyForcibly()
+    }
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         val thread = Thread(runnable, "drag-share-share-probe")
         thread.isDaemon = true
@@ -46,14 +53,15 @@ internal object ShareOutcomeProbe {
         }
         executor.execute {
             try {
+                activeWorker = Thread.currentThread()
+                if (!DragShareLog.isDebugEnabled()) return@execute
                 Thread.sleep(PROBE_DELAY_MS)
+                if (!DragShareLog.isDebugEnabled()) return@execute
                 val resumed = resumedActivity()
                 DragShareLog.d(
                     TAG,
-                    "share outcome expected=" + expected +
-                        " source=" + source +
-                        " foreground=" + describeForeground(resumed, expected) +
-                        " resumed=" + resumed,
+                    "share outcome source=" + source +
+                        " foreground=" + describeForeground(resumed, expected),
                 )
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -63,6 +71,7 @@ internal object ShareOutcomeProbe {
                     "share outcome probe unavailable=" + error.javaClass.simpleName,
                 )
             } finally {
+                activeWorker = null
                 pending.set(false)
             }
         }
@@ -82,6 +91,8 @@ internal object ShareOutcomeProbe {
             .start()
         val output = StringBuilder()
         try {
+            activeProcess = process
+            if (!DragShareLog.isDebugEnabled()) return ""
             BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
                 var line = reader.readLine()
                 while (line != null) {
@@ -96,6 +107,7 @@ internal object ShareOutcomeProbe {
                 process.destroy()
             }
         } finally {
+            activeProcess = null
             process.destroy()
         }
         return output.toString()

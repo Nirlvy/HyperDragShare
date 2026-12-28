@@ -26,6 +26,9 @@ internal class EvdevTouchParser(private val listener: Listener) {
     private var frameX = 0
     private var frameY = 0
     private var ignoreUntilAllPointersUp = false
+    private var discardUntilReport = false
+    private var waitForRelease = false
+    private var waitForButton = false
     private var adoptInProgress = false
     private var lastX = Float.NaN
     private var lastY = Float.NaN
@@ -35,6 +38,30 @@ internal class EvdevTouchParser(private val listener: Listener) {
     }
 
     fun consume(type: Int, code: Int, value: Int) {
+        if (type == EV_SYN && code == SYN_DROPPED) {
+            // Input may have lost a lift or a second contact. A pipe provides no EVIOCG*
+            // resync, so discard the broken report and require a new release boundary.
+            val hadButton = buttonTouchSeen || waitForButton
+            cancel()
+            discardUntilReport = true
+            waitForRelease = true
+            waitForButton = hadButton
+            return
+        }
+        if (discardUntilReport) {
+            if (type == EV_SYN && code == SYN_REPORT) discardUntilReport = false
+            return
+        }
+        if (waitForRelease) {
+            if ((type == EV_KEY && code == BTN_TOUCH && value == 0) ||
+                (!waitForButton && type == EV_ABS && code == ABS_MT_TRACKING_ID && value < 0)
+            ) {
+                waitForRelease = false
+                waitForButton = false
+                discardUntilReport = true
+            }
+            return
+        }
         if (type == EV_ABS) {
             consumeAbsolute(code, value)
         } else if (type == EV_KEY && code == BTN_TOUCH) {
@@ -78,6 +105,9 @@ internal class EvdevTouchParser(private val listener: Listener) {
         }
         resetGesture()
         ignoreUntilAllPointersUp = false
+        discardUntilReport = false
+        waitForRelease = false
+        waitForButton = false
         adoptInProgress = false
         resetSlots()
     }
@@ -105,12 +135,15 @@ internal class EvdevTouchParser(private val listener: Listener) {
                 frameX = frameX and keep
                 frameY = frameY and keep
             } else {
-                if (gestureActive && currentSlot != primarySlot) {
+                val previous = trackingId[currentSlot]
+                if (gestureActive && (currentSlot != primarySlot || primaryLifted ||
+                        (previous != ADOPTED_TRACKING_ID && previous != value))
+                ) {
                     multiTouchDetected = true
                 }
-                if (trackingId[currentSlot] < 0) {
+                if (previous < 0) {
                     clearOldCoordinates(currentSlot)
-                } else {
+                } else if (previous != value && previous != ADOPTED_TRACKING_ID) {
                     slotX[currentSlot] = Float.NaN
                     slotY[currentSlot] = Float.NaN
                 }
@@ -320,6 +353,7 @@ internal class EvdevTouchParser(private val listener: Listener) {
         const val EV_KEY = 1
         const val EV_ABS = 3
         const val SYN_REPORT = 0
+        const val SYN_DROPPED = 3
         const val BTN_TOUCH = 330
         const val ABS_MT_SLOT = 47
         const val ABS_MT_POSITION_X = 53

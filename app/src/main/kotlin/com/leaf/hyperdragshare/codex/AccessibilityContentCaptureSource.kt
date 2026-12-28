@@ -22,7 +22,7 @@ internal class AccessibilityContentCaptureSource(
     private val gestureDetector: LongPressGestureDetector
     private val quickDrag: Boolean
     private val holdDrag: Boolean
-    private val diagnostic: HoldDiagnostics?
+    @Volatile private var diagnostic: HoldDiagnostics? = null
     @Volatile private var origin: HoldOrigin? = null
     @Volatile private var sceneAtHold = 0L
 
@@ -31,9 +31,11 @@ internal class AccessibilityContentCaptureSource(
     private fun canSample(id: Long): Boolean = !holdDrag ||
         origin?.canSample(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
 
-    fun onWindowChanged(pkg: String?) {
+    fun onWindowChanged(pkg: String?, removedWindow: Int = -1) {
         val held = origin ?: return
-        if (held.leftSource(pkg) && gestureDetector.isCapturing(held.id)) {
+        if ((held.leftSource(pkg) || held.lostWindow(removedWindow)) &&
+            (gestureDetector.isCapturing(held.id) || gestureDetector.isDragging(held.id))
+        ) {
             diagnostic?.mark(held.id, Outcome.SWITCHED)
             gestureDetector.cancelCapture(held.id)
         }
@@ -44,7 +46,7 @@ internal class AccessibilityContentCaptureSource(
         val settings = DragShareSettings.readLocal(service)
         quickDrag = settings.quickDrag
         holdDrag = settings.holdDrag
-        diagnostic = if (holdDrag) HoldDiagnostics().also { HoldDiagnostics.reset() } else null
+        setDebugEnabled(settings.debugEnabled)
         val density = service.resources.displayMetrics.density
         val tolerantTouchSlop = when {
             quickDrag -> 8f * density
@@ -91,12 +93,19 @@ internal class AccessibilityContentCaptureSource(
         )
     }
 
+    fun setDebugEnabled(enabled: Boolean) {
+        if ((diagnostic != null) == (holdDrag && enabled)) return
+        diagnostic = if (holdDrag && enabled) HoldDiagnostics() else null
+        HoldDiagnostics.reset()
+    }
+
     fun onPointerEvent(action: Int, x: Float, y: Float, eventTime: Long) {
-        if (diagnostic != null && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-            diagnostic.finish(gestureDetector.currentGestureId(), action == MotionEvent.ACTION_CANCEL, controller.isActive())
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            diagnostic?.finish(gestureDetector.currentGestureId(), action == MotionEvent.ACTION_CANCEL, controller.isActive())
         }
         val before = gestureDetector.state()
         gestureDetector.onPointerEvent(action, x, y, eventTime)
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) origin = null
         val after = gestureDetector.state()
         if (action == MotionEvent.ACTION_DOWN) {
             diagnostic?.start(gestureDetector.currentGestureId(), after == LongPressGestureDetector.State.PENDING_LONG_PRESS)
@@ -134,6 +143,7 @@ internal class AccessibilityContentCaptureSource(
                     stableX,
                     stableY,
                     gestureId,
+                    origin,
                 )
                 if (selection == null || selection.candidate == null) {
                     // A protected control is a final rejection, not a transient empty tree.
@@ -250,7 +260,7 @@ internal class AccessibilityContentCaptureSource(
                                 " screenshot failed=" +
                                 (if (error == null) null else error.javaClass.simpleName),
                         )
-                        fail(completedGestureId, Outcome.IMAGE)
+                        fail(completedGestureId, HoldDiagnostics.imageFailure(error))
                     }
                 }
             },

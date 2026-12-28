@@ -7,6 +7,22 @@ import org.junit.Test
 
 class ActivationChecksTest {
     @Test
+    fun openingInputAloneDoesNotClaimThatTheDeviceSuppliedATouch() {
+        val base = ActivationSnapshot(accessibilityMode = true, serviceEnabled = true)
+        val open = AccessibilityRuntimeStatus.Input(connected = true, listening = true)
+        val waiting = base.withInput(open)
+        assertEquals(ActivationLevel.Partial, waiting.level)
+        assertEquals("等待触摸，请轻点屏幕", waiting.checks.first { it.title == "Root 输入" }.content)
+        val ready = base.withInput(open.copy(receivedDown = true))
+        assertEquals(ActivationLevel.Active, ready.level)
+        assertEquals("已收到触摸", ready.checks.first { it.title == "Root 输入" }.content)
+        assertEquals(ActivationLevel.Partial, ready.withInput(AccessibilityRuntimeStatus.Input()).level)
+        assertEquals(ActivationLevel.Partial, base.copy(serviceEnabled = false).withInput(open.copy(receivedDown = true)).level)
+        val noRoot = ActivationSnapshot(ActivationLevel.Inactive, accessibilityMode = true)
+        assertEquals(noRoot, noRoot.withInput(open.copy(receivedDown = true)))
+    }
+
+    @Test
     fun portalChecksKeepTheDocumentedSourceOrder() {
         val titles = activationChecks(accessibilityMode = false).map { it.title }
         assertEquals(

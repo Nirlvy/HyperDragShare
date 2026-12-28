@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable
 import java.util.LinkedHashMap
 
 internal object ShareTargetRepository {
-    private const val MODULE_PACKAGE = "com.leaf.hyperdragshare.codex"
+    private const val MODULE_PACKAGE = BuildConfig.APPLICATION_ID
     const val BUILT_IN_ACTION_TILE_COLOR = 0xFF3482FF.toInt()
 
     @SuppressLint("QueryPermissionsNeeded")

@@ -174,7 +174,8 @@ class QuickMenuTest {
         for (data in listOf(
             Bundle(),
             Bundle().apply { putParcelable("image", Uri.parse("content://someone.else/secret")) },
-            Bundle().apply { putParcelable("image", Uri.parse("content://com.leaf.hyperdragshare.codex.share/shared/bad")) },
+            Bundle().apply { putParcelable("image", Uri.parse("content://${ImageStagingClient.AUTHORITY}/shared/bad")) },
+            Bundle().apply { putParcelable("image", Uri.parse("content://com.leaf.hyperdragshare.codex.share/shared/12345678-1234-1234-1234-123456789abc.png")) },
             Bundle().apply { putString("text", "x"); putParcelable("image", Uri.parse("file:///invalid")) },
         )) {
             assertTrue(runCatching { MoreTargets.create(context, data) }.isFailure)
@@ -183,7 +184,7 @@ class QuickMenuTest {
 
     @Test
     fun pickerIsOneShotExplicitAndTransfersPrivateImageBeforePublication() {
-        val image = Uri.parse("content://com.leaf.hyperdragshare.codex.share/shared/12345678-1234-1234-1234-123456789abc.png")
+        val image = Uri.parse("content://${ImageStagingClient.AUTHORITY}/shared/12345678-1234-1234-1234-123456789abc.png")
         val pending = MoreTargets.create(context, Bundle().apply { putParcelable("image", image) })
             .getParcelable("picker", PendingIntent::class.java)!!
         assertTrue(pending.isImmutable)

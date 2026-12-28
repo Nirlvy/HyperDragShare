@@ -12,6 +12,32 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE)
 class EvdevTouchParserTest {
     @Test
+    fun changedIdentityInSameSlotCancelsAndDoesNotDropOnTheNewFingersRelease() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { action, _, _ -> actions.add(action) }
+        pointerDown(parser, 0, 41, 15, 30)
+        pointerDown(parser, 0, 42, 15, 30)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        pointerDown(parser, 0, 43, 15, 30)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN), actions)
+    }
+
+    @Test
+    fun droppedReportCancelsWithoutSharingAndIgnoresRemainderOfReport() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { action, _, _ -> actions.add(action) }
+        pointerDown(parser, 0, 41, 15, 30)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_DROPPED, 0)
+        pointerDown(parser, 0, 42, 24, 40)
+        moveTo(parser, 39, 62)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        pointerDown(parser, 0, 43, 25, 30)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN), actions)
+    }
+
+    @Test
     fun emitsStableDownMoveAndUp() {
         val actions: MutableList<Int> = ArrayList()
         val parser = EvdevTouchParser { action, _, _ -> actions.add(action) }
@@ -214,6 +240,35 @@ class EvdevTouchParserTest {
         parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
         parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
         assertEquals(emptyList<Int>(), actions)
+    }
+
+    @Test
+    fun aDroppedReportOnAButtonDeviceWaitsForAllFingersToLift() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { a, _, _ -> actions.add(a) }
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        pointerDown(parser, 0, 1, 12, 34)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_DROPPED, 0)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        pointerDown(parser, 1, 2, 12, 34)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), actions)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
+        parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+        parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+        pointerDown(parser, 0, 3, 12, 34)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN), actions)
+    }
+
+    @Test
+    fun aLiftAndNewContactInOneReportCannotDropTheFirstFingerPayload() {
+        val actions = mutableListOf<Int>()
+        val parser = EvdevTouchParser { a, _, _ -> actions.add(a) }
+        pointerDown(parser, 0, 1, 12, 34)
+        parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+        pointerDown(parser, 0, 2, 14, 34)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), actions)
     }
 
     private companion object {

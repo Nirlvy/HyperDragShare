@@ -1,5 +1,7 @@
 package com.leaf.hyperdragshare.codex
 
+import android.accessibilityservice.AccessibilityService
+import android.os.Build
 import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,8 +18,11 @@ internal class HoldDiagnostics {
         NO_TARGET("没有找到可分享的文字或局部画面，请换一段普通正文试试"),
         EXCLUDED("当前区域或应用规则不允许分享"),
         IMAGE("已找到图片区域，但未取得画面"),
+        IMAGE_ACCESS("系统未允许无障碍取图，请检查服务是否仍已连接"),
+        IMAGE_PROTECTED("当前窗口的内容受保护，无法取图"),
+        IMAGE_INTERVAL("两次取图间隔过短，请稍等后重新按住"),
         HELD("已取得起手内容，预览前长按被中断"),
-        SWITCHED("切换应用，已取消本次长按"),
+        SWITCHED("原窗口已关闭或切换了应用，本次长按已取消"),
         CANCELLED("触摸被中断，请用单指重试"),
         RULE("已取到内容，当前应用还要求拖动或靠边"),
         OVERLAY("已取到内容，小窗未能显示"),
@@ -46,6 +51,7 @@ internal class HoldDiagnostics {
     fun finish(id: Long, cancelled: Boolean, visible: Boolean) {
         if (id != current) return
         current = null
+        if (!DragShareLog.isDebugEnabled()) return
         val duration = SystemClock.uptimeMillis() - startTime
         // Going back to the app and checking the result must not replace it with a tap.
         if (duration < 2_000L) return
@@ -60,6 +66,18 @@ internal class HoldDiagnostics {
     }
 
     companion object {
+        fun imageFailure(error: Throwable?): Outcome {
+            val code = (error as? AccessibilityScreenshotter.Failure)?.code
+            return when {
+                error is SecurityException || code == AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS ->
+                    Outcome.IMAGE_ACCESS
+                code == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> Outcome.IMAGE_INTERVAL
+                Build.VERSION.SDK_INT >= 34 && code == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ->
+                    Outcome.IMAGE_PROTECTED
+                else -> Outcome.IMAGE
+            }
+        }
+
         private val last = MutableStateFlow<Result?>(null)
         val recent = last.asStateFlow()
 

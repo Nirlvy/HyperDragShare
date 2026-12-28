@@ -9,11 +9,11 @@ android {
     compileSdk 37
 
     defaultConfig {
-        applicationId 'com.leaf.hyperdragshare.codex'
+        applicationId 'com.nirlvy.hyperdragshare'
         minSdk 33
         targetSdk 34
-        versionCode 94
-        versionName '1.9.9'
+        versionCode 95
+        versionName '1.9.10'
     }
 
     compileOptions {

@@ -23,8 +23,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -60,7 +63,27 @@ internal data class ActivationSnapshot(
     val level: ActivationLevel = ActivationLevel.Checking,
     val accessibilityMode: Boolean = false,
     val checks: List<ActivationCheck> = emptyList(),
+    val serviceEnabled: Boolean? = null,
 ) {
+    // The permission probe has already finished. A reader opening, receiving its first
+    // DOWN or stopping only changes these rows; it must never start a new root probe.
+    fun withInput(input: AccessibilityRuntimeStatus.Input): ActivationSnapshot {
+        val enabled = serviceEnabled ?: return this
+        if (!accessibilityMode) return this
+        val ready = input.connected && input.listening && input.receivedDown
+        return copy(
+            level = if (enabled && ready) ActivationLevel.Active else ActivationLevel.Partial,
+            checks = activationChecks(
+                accessibilityMode = true,
+                rootGranted = true,
+                serviceEnabled = enabled,
+                serviceConnected = input.connected,
+                rootInputReady = ready,
+                rootListening = input.listening,
+            ),
+        )
+    }
+
     /** Where the activation comes from. This is the source line, not a hint message. */
     val activationMethod: String
         get() = when (level) {
@@ -92,6 +115,7 @@ internal fun activationChecks(
     serviceEnabled: Boolean? = null,
     serviceConnected: Boolean? = null,
     rootInputReady: Boolean? = null,
+    rootListening: Boolean = false,
     portalInstalled: Boolean? = null,
     portalVersion: String? = null,
 ): List<ActivationCheck> {
@@ -109,7 +133,11 @@ internal fun activationChecks(
         if (accessibilityMode) {
             add(check("无障碍服务", serviceEnabled, "已启用", "未启用"))
             add(check("无障碍连接", serviceConnected, "已连接", "未连接"))
-            add(check("Root 输入", rootInputReady, "已就绪", "未就绪"))
+            if (rootListening && rootInputReady == false) {
+                add(ActivationCheck("Root 输入", "等待触摸，请轻点屏幕"))
+            } else {
+                add(check("Root 输入", rootInputReady, "已收到触摸", "未就绪"))
+            }
         } else {
             // The framework rows only exist once the framework answered this process. A missing
             // binder is not a failure: the portal handshake below still proves the injection.
@@ -180,9 +208,11 @@ internal fun portalInjectionState(
 
 internal object ActivationMonitor {
     private val mutableSnapshot = MutableStateFlow(ActivationSnapshot())
-    val snapshot: StateFlow<ActivationSnapshot> = mutableSnapshot.asStateFlow()
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val snapshot: StateFlow<ActivationSnapshot> =
+        combine(mutableSnapshot, AccessibilityRuntimeStatus.input) { status, input ->
+            status.withInput(input)
+        }.stateIn(scope, SharingStarted.Eagerly, mutableSnapshot.value)
     private var detection: Job? = null
     private var detectedMode: Boolean? = null
 
@@ -258,9 +288,6 @@ internal object ActivationMonitor {
             scopeIncludesPortal: Boolean? = null,
             portalInjection: PortalInjectionState? = null,
             portalRootGranted: Boolean? = null,
-            serviceEnabled: Boolean? = null,
-            serviceConnected: Boolean? = null,
-            rootInputReady: Boolean? = null,
         ) {
             mutableSnapshot.value = ActivationSnapshot(
                 level = level,
@@ -272,9 +299,6 @@ internal object ActivationMonitor {
                     scopeIncludesPortal = scopeIncludesPortal,
                     portalInjection = portalInjection,
                     portalRootGranted = portalRootGranted,
-                    serviceEnabled = serviceEnabled,
-                    serviceConnected = serviceConnected,
-                    rootInputReady = rootInputReady,
                     portalInstalled = portalInstalled,
                     portalVersion = portalVersion,
                 ),
@@ -284,7 +308,7 @@ internal object ActivationMonitor {
         // Re-detection keeps the last result on screen; only a first run or a mode switch
         // falls back to the neutral checking card.
         val previous = mutableSnapshot.value
-        val showsCheckingCard = previous.checks.isEmpty()
+        val showsCheckingCard = (previous.checks.isEmpty() && previous.serviceEnabled == null)
             || previous.accessibilityMode != accessibilityMode
         if (showsCheckingCard) {
             publish(ActivationLevel.Checking)
@@ -333,18 +357,9 @@ internal object ActivationMonitor {
             val serviceEnabled = withContext(Dispatchers.IO) {
                 AccessibilityRuntimeStatus.isServiceEnabled(context)
             }
-            val serviceConnected = AccessibilityRuntimeStatus.isConnected()
-            val rootInputReady = AccessibilityRuntimeStatus.isRootInputReady()
-            publish(
-                level = if (serviceEnabled && serviceConnected && rootInputReady) {
-                    ActivationLevel.Active
-                } else {
-                    ActivationLevel.Partial
-                },
-                rootGranted = true,
+            mutableSnapshot.value = ActivationSnapshot(
+                accessibilityMode = true,
                 serviceEnabled = serviceEnabled,
-                serviceConnected = serviceConnected,
-                rootInputReady = rootInputReady,
             )
             return
         }

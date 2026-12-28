@@ -258,7 +258,7 @@ internal class LongPressGestureDetector(
 
     @Synchronized
     fun cancelCapture(id: Long) {
-        if (isCapturing(id)) cancelCurrentLocked()
+        if (isCapturing(id) || isDragging(id)) cancelCurrentLocked()
     }
 
     @Synchronized

@@ -37,7 +37,7 @@ internal class RootTouchSource(private val context: Context, private val listene
 
     private var rawMaxX = 0
     private var rawMaxY = 0
-    private var firstEventLogged = false
+    @Volatile private var receivedDown = false
     private var discoveredDevices = ""
     private var rawFrameCount = 0L
     private var decodedInGesture = 0
@@ -50,7 +50,7 @@ internal class RootTouchSource(private val context: Context, private val listene
         }
         ready = false
         running = true
-        firstEventLogged = false
+        receivedDown = false
         discoveredDevices = ""
         rawFrameCount = 0L
         decodedInGesture = 0
@@ -77,6 +77,7 @@ internal class RootTouchSource(private val context: Context, private val listene
     }
 
     fun isReady(): Boolean = ready
+    fun hasReceivedDown(): Boolean = ready && receivedDown
 
     fun isAdoptedContact(): Boolean = parser.isAdoptedContact()
 
@@ -94,20 +95,6 @@ internal class RootTouchSource(private val context: Context, private val listene
                 )
                 return
             }
-            val ranges = readCoordinateRanges(devicePath)
-            rawMaxX = ranges[0]
-            rawMaxY = ranges[1]
-            if (rawMaxX <= 0 || rawMaxY <= 0) {
-                log("invalid coordinate range for " + devicePath)
-                DragShareDiagnostics.captureInputFailure(
-                    context,
-                    "invalid coordinate range for " + devicePath,
-                    discoveredDevices,
-                    null,
-                )
-                return
-            }
-
             val stream = openDevice(devicePath)
             inputStream = stream
             // The portal opens the device on the first long press, so the finger that started the
@@ -134,7 +121,7 @@ internal class RootTouchSource(private val context: Context, private val listene
                 )
             }
         } finally {
-            if (running && !firstEventLogged) {
+            if (running && !receivedDown) {
                 DragShareLog.d(TAG, "input stream ended before a decoded pointer action")
                 DragShareDiagnostics.captureInputFailure(
                     context,
@@ -155,6 +142,23 @@ internal class RootTouchSource(private val context: Context, private val listene
     }
 
     private fun findTouchDevice(): String? {
+        val tried = hashSetOf<String>()
+        fun validPanel(path: String): Boolean {
+            if (!running || !tried.add(path)) return false
+            val ranges = try {
+                readCoordinateRanges(path)
+            } catch (error: IOException) {
+                log("touchscreen range probe failed for $path", error)
+                return false
+            }
+            if (ranges[0] <= 0 || ranges[1] <= 0) {
+                log("missing multitouch range for $path")
+                return false
+            }
+            rawMaxX = ranges[0]
+            rawMaxY = ranges[1]
+            return true
+        }
         var devices = ""
         try {
             FileInputStream("/proc/bus/input/devices").use { stream ->
@@ -166,7 +170,7 @@ internal class RootTouchSource(private val context: Context, private val listene
         discoveredDevices = devices
         DragShareLog.d(TAG, "host /proc/bus/input/devices:\n" + devices)
 
-        val devicePath = findTouchDevicePath(devices)
+        val devicePath = findTouchDevicePath(devices, ::validPanel)
         if (devicePath != null) {
             return devicePath
         }
@@ -180,12 +184,14 @@ internal class RootTouchSource(private val context: Context, private val listene
         }
         discoveredDevices = devices
         DragShareLog.d(TAG, "root /proc/bus/input/devices:\n" + devices)
-        return findTouchDevicePath(devices)
+        return findTouchDevicePath(devices, ::validPanel)
     }
 
     private fun readCoordinateRanges(devicePath: String): IntArray {
         val output = runRootTextCommand("getevent -lp " + devicePath)
-        DragShareLog.d(TAG, "input capability path=" + devicePath + ":\n" + output)
+        if (DragShareLog.isDebugEnabled()) {
+            DragShareLog.d(TAG, "input capability path=$devicePath\n" + DragShareDiagnostics.capabilitiesOnly(output))
+        }
         DragShareDiagnostics.captureInputInventory(
             context,
             "root input range probe " + devicePath,
@@ -201,7 +207,7 @@ internal class RootTouchSource(private val context: Context, private val listene
             return -1
         }
         val maximum = matcher.group(1)
-        return if (maximum == null) -1 else Integer.parseInt(maximum)
+        return maximum?.toIntOrNull() ?: -1
     }
 
     private fun openDevice(devicePath: String): InputStream {
@@ -260,7 +266,7 @@ internal class RootTouchSource(private val context: Context, private val listene
             // A single decoded frame proves the axis layout; after that the trace only repeats.
             DragShareLog.d(
                 TAG,
-                "raw evdev event type=" + type + " code=" + code + " value=" + value,
+                "raw evdev event type=" + type + " code=" + code,
             )
             if (type == EvdevTouchParser.EV_SYN && code == EvdevTouchParser.SYN_REPORT) {
                 rawFrameCount++
@@ -290,8 +296,8 @@ internal class RootTouchSource(private val context: Context, private val listene
     }
 
     private fun emit(action: Int, x: Float, y: Float) {
-        if (!firstEventLogged) {
-            firstEventLogged = true
+        if (action == MotionEvent.ACTION_DOWN && !receivedDown) {
+            receivedDown = true
             log("first event action=" + MotionEvent.actionToString(action))
         }
         listener.onPointerEvent(action, x, y, SystemClock.uptimeMillis())
@@ -364,26 +370,38 @@ internal class RootTouchSource(private val context: Context, private val listene
         private val MAX_X: Pattern = Pattern.compile("ABS_MT_POSITION_X\\s*:.*?max\\s+(\\d+)")
         private val MAX_Y: Pattern = Pattern.compile("ABS_MT_POSITION_Y\\s*:.*?max\\s+(\\d+)")
 
-        fun findTouchDevicePath(devices: CharSequence?): String? {
-            if (devices == null) {
-                return null
-            }
+        fun findTouchDevicePath(
+            devices: CharSequence?,
+            hasRanges: (String) -> Boolean = { true },
+        ): String? {
+            val direct = mutableListOf<String>()
+            val named = mutableListOf<String>()
             for (block in devices.toString().split(Regex("(?:\\r?\\n){2,}"))) {
-                val event = eventFromBlock(block)
-                if (event != null) {
-                    return "/dev/input/" + event
+                val event = eventFromBlock(block) ?: continue
+                val props = block.substringAfter("B: PROP=", "").substringBefore('\n').trim()
+                    .substringAfterLast(' ').toLongOrNull(16) ?: 0L
+                val name = block.substringAfter("N: Name=", "").substringBefore('\n').lowercase(Locale.ROOT)
+                val path = "/dev/input/$event"
+                when {
+                    props and 2L != 0L || block.contains("INPUT_PROP_DIRECT") -> direct.add(path)
+                    props and 1L == 0L && "touch" in name &&
+                        "touchpad" !in name && "touch pad" !in name -> named.add(path)
                 }
             }
-            return null
+            return (direct + named).firstOrNull(hasRanges)
         }
 
         private fun eventFromBlock(block: String): String? {
-            val direct = block.contains("B: PROP=2") || block.contains("INPUT_PROP_DIRECT")
-            val touchNamed = block.lowercase(Locale.ROOT).contains("touch")
-            val hasAbsoluteAxes = block.contains("B: ABS=")
-            if (!hasAbsoluteAxes || (!direct && !touchNamed)) {
-                return null
-            }
+            // /proc prints the ABS bitmap as one 64-bit word or two 32-bit words.
+            val words = block.substringAfter("B: ABS=", "").substringBefore('\n').trim().split(Regex("\\s+"))
+            val axes = when (words.size) {
+                1 -> words[0].toULongOrNull(16)?.toLong()
+                2 -> words[0].toLongOrNull(16)?.shl(32)
+                else -> null
+            } ?: return null
+            val positions = (1L shl EvdevTouchParser.ABS_MT_POSITION_X) or
+                (1L shl EvdevTouchParser.ABS_MT_POSITION_Y)
+            if (axes and positions != positions) return null
             for (line in block.split("\n")) {
                 if (!line.startsWith("H: Handlers=")) {
                     continue

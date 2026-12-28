@@ -53,11 +53,20 @@ internal object DragShareLog {
             return
         }
         val nextLevel = settings.logLevel
-        val nextDestination = settings.logDestination
+        val wasEnabled = isDebugEnabled()
+        val nextDestination = if (settings.debugEnabled) settings.logDestination
+            else DragShareSettings.LOG_DESTINATION_SYSTEM
         val closeFileSink = configuredDestination == DragShareSettings.LOG_DESTINATION_FILE &&
             nextDestination != DragShareSettings.LOG_DESTINATION_FILE
         configuredLevel = nextLevel
         configuredDestination = nextDestination
+        if (!settings.debugEnabled) {
+            HoldDiagnostics.reset()
+            if (wasEnabled) {
+                DragShareDiagnostics.stop()
+                ShareOutcomeProbe.stop()
+            }
+        }
         if (closeFileSink) {
             synchronized(FILE_LOCK) {
                 PENDING_FILE_LINES.clear()
@@ -95,6 +104,7 @@ internal object DragShareLog {
     /** Copies the root-owned diagnostic file to a user-selected document URI. */
     @Throws(IOException::class)
     fun exportTo(context: Context?, destination: Uri?) {
+        if (!isDebugEnabled()) throw IOException("Debug is off")
         if (context == null || destination == null) {
             throw IOException("Missing export destination")
         }
@@ -262,6 +272,7 @@ internal object DragShareLog {
 
     private fun enqueueFileLine(line: String) {
         synchronized(FILE_LOCK) {
+            if (!isDebugEnabled() || !isFileDestination()) return
             if (PENDING_FILE_LINES.size >= MAX_PENDING_FILE_LINES) {
                 droppedFileLines++
                 if (droppedFileLines == 1) {
@@ -286,6 +297,7 @@ internal object DragShareLog {
                 }
                 next
             } ?: return
+            if (!isDebugEnabled() || !isFileDestination()) continue
             try {
                 appendToFile(line)
             } catch (error: IOException) {

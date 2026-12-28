@@ -33,6 +33,7 @@ internal class AccessibilityScreenshotter(
     rootScreenshotter: RootScreenshotter? = null,
     private val exactRegion: Boolean = false,
 ) : RegionCapture {
+    class Failure(val code: Int) : IOException("Accessibility screenshot failed code=$code")
 
     private val worker: ExecutorService = worker ?: Executors.newSingleThreadExecutor()
     private val rootScreenshotter: RootScreenshotter = rootScreenshotter ?: RootScreenshotter()
@@ -102,18 +103,13 @@ internal class AccessibilityScreenshotter(
                 worker,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                        worker.execute {
-                            handleAccessibilitySuccess(
-                                requestId,
-                                gestureId,
-                                sourceBounds,
-                                callback,
-                                result,
-                            )
-                        }
+                        // takeScreenshot already dispatched this callback to the worker.
+                        // Handle it here so cancellation cannot strand a queued hardware buffer.
+                        handleAccessibilitySuccess(requestId, gestureId, sourceBounds, callback, result)
                     }
 
                     override fun onFailure(errorCode: Int) {
+                        if (!isCurrent(requestId)) return
                         if (!exactRegion && errorCode ==
                             AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
                         ) {
@@ -123,7 +119,7 @@ internal class AccessibilityScreenshotter(
                                 requestId,
                                 gestureId,
                                 callback,
-                                IOException("Accessibility screenshot failed code=" + errorCode),
+                                Failure(errorCode),
                             )
                         }
                     }
@@ -144,6 +140,7 @@ internal class AccessibilityScreenshotter(
         val buffer: HardwareBuffer? = result?.hardwareBuffer
         var full: Bitmap? = null
         try {
+            if (!isCurrent(requestId)) return
             if (result == null || buffer == null) {
                 throw IOException("Accessibility screenshot returned no buffer")
             }
@@ -251,6 +248,10 @@ internal class AccessibilityScreenshotter(
 
     private fun failImmediately(gestureId: Long, callback: RegionCapture.Callback?, error: Throwable?) {
         callback?.onFailure(gestureId, error)
+    }
+
+    private fun isCurrent(requestId: Long): Boolean = synchronized(lock) {
+        !closed && activeRequestId == requestId
     }
 
     private fun complete(requestId: Long): Boolean {

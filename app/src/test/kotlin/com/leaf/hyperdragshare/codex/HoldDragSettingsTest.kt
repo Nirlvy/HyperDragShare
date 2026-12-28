@@ -19,6 +19,39 @@ class HoldDragSettingsTest {
     private val prefs = app.getSharedPreferences("drag_share_settings", Context.MODE_PRIVATE)
 
     @Test
+    fun debugMustBeExplicitAndSurvivesTheProviderRoundTrip() {
+        assertFalse(DragShareSettings.readLocal(app).debugEnabled)
+        prefs.edit().putInt("log_level", DragShareSettings.LOG_LEVEL_INFO).apply()
+        assertFalse(DragShareSettings.readLocal(app).debugEnabled)
+        val chosen = DragShareSettings.fromBundle(Bundle().apply {
+            putInt("log_level", DragShareSettings.LOG_LEVEL_DEBUG)
+        })
+        chosen.saveLocal(app)
+        val result = DragShareSettings.readLocal(app)
+        assertTrue(result.debugEnabled)
+        assertTrue(DragShareSettings.fromBundle(result.toPortalBundle()).debugEnabled)
+        DragShareSettings.defaults().saveLocal(app)
+        assertFalse(DragShareLog.isDebugEnabled())
+        assertFalse(DragShareSettings.readLocal(app).debugEnabled)
+    }
+
+    @Test
+    fun moduleUsesIndependentAuthorityAndDoesNotAcceptUrisFromTheTestPackage() {
+        assertEquals("com.nirlvy.hyperdragshare", BuildConfig.APPLICATION_ID)
+        assertEquals("com.nirlvy.hyperdragshare.share", ImageStagingClient.AUTHORITY)
+        assertEquals(ImageStagingClient.AUTHORITY, DragShareSettings.settingsUri().authority)
+        assertFalse(ImageStagingClient.isOwnAuthority(android.net.Uri.parse("content://com.leaf.hyperdragshare.codex.share/x")))
+        assertEquals(BuildConfig.APPLICATION_ID, TextSegmentationActivity.createIntent("example").component?.packageName)
+    }
+
+    @Test
+    fun axisDumpContainsRangesButNoCurrentTouchValue() {
+        val dump = "ABS_MT_POSITION_X : value 47393, min 0, max 120000\nABS_MT_TRACKING_ID : value -1, min 0"
+        assertEquals("ABS_MT_POSITION_X : min 0, max 120000\nABS_MT_TRACKING_ID : min 0",
+            DragShareDiagnostics.capabilitiesOnly(dump))
+    }
+
+    @Test
     fun freshSettingsAndLegacyQuickDragKeepTheirModes() {
         val fresh = DragShareSettings.readLocal(app)
         assertFalse(fresh.holdDrag)

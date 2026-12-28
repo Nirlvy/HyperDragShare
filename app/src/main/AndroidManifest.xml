@@ -70,13 +70,13 @@
             android:name=".ScanActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.leaf.hyperdragshare.codex.scan" />
+            android:taskAffinity="${applicationId}.scan" />
         <activity
             android:name=".ShelfActivity"
             android:launchMode="singleTop"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.leaf.hyperdragshare.codex.shelf" />
+            android:taskAffinity="${applicationId}.shelf" />
         <service
             android:name=".ShelfCleanupJob"
             android:exported="false"
@@ -86,7 +86,7 @@
             android:name=".MoreTargetsActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:taskAffinity="com.leaf.hyperdragshare.codex.picker"
+            android:taskAffinity="${applicationId}.picker"
             android:theme="@style/Theme.DragShare.BigBangOverlay" />
 
         <activity
@@ -94,7 +94,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTop"
-            android:taskAffinity="com.leaf.hyperdragshare.codex.overlay"
+            android:taskAffinity="${applicationId}.overlay"
             android:theme="@style/Theme.DragShare.BigBangOverlay" />
 
         <service
@@ -137,7 +137,7 @@
         -->
         <provider
             android:name=".ShareImageProvider"
-            android:authorities="com.leaf.hyperdragshare.codex.share"
+            android:authorities="${applicationId}.share"
             android:exported="true"
             android:grantUriPermissions="true"
             tools:ignore="ExportedContentProvider" />

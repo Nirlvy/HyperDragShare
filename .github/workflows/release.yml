@@ -3,8 +3,7 @@ name: Release
 on:
   push:
     branches: [main]
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
 
 concurrency:
@@ -18,9 +17,10 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -28,70 +28,106 @@ jobs:
       - name: Only publish commits from main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Prepare signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+      - name: Install Android build tools
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Configure SIGNING_KEYSTORE_BASE64 in Actions before publishing"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-37' 'build-tools;35.0.0' 'ndk;26.1.10909125' 'cmake;3.22.1'
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+
+      - name: Test, lint and build without signing credentials
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug assembleRelease
+
+      - name: Check package, version and tag
+        id: version
+        run: |
+          set -euo pipefail
+          dir=app/build/outputs/apk/release
+          metadata="$dir/output-metadata.json"
+          jq -e '.applicationId == "com.nirlvy.hyperdragshare" and (.elements | length == 1) and
+            .elements[0].outputFile == "app-release-unsigned.apk"' "$metadata"
+          version=$(jq -r '.elements[0].versionName' "$metadata")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Tag does not match APK version"
             exit 1
           fi
-          umask 077
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/hyperdragshare-release.keystore"
-          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/hyperdragshare-release.keystore" >> "$GITHUB_ENV"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$GITHUB_SHA" ]] || {
+              echo "::error::Version already used by a different commit"
+              exit 1
+            }
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "apk=$dir/HyperDragShare-$tag.apk" >> "$GITHUB_OUTPUT"
 
-      - name: Verify and build APK
+      - name: Sign release APK
         env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          APK: ${{ steps.version.outputs.apk }}
         run: |
-          chmod +x gradlew
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing SIGNING_KEYSTORE_BASE64}"
           : "${SIGNING_KEYSTORE_PASSWORD:?Missing SIGNING_KEYSTORE_PASSWORD}"
           : "${SIGNING_KEY_ALIAS:?Missing SIGNING_KEY_ALIAS}"
           : "${SIGNING_KEY_PASSWORD:?Missing SIGNING_KEY_PASSWORD}"
-          ./gradlew testDebugUnitTest lintDebug assembleRelease
+          umask 077
+          store=$(mktemp "$RUNNER_TEMP/hyperdragshare.XXXXXX")
+          trap 'rm -f -- "$store"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$store"
+          unset KEYSTORE_BASE64
+          apksigner sign --ks "$store" --ks-type PKCS12 --ks-key-alias "$SIGNING_KEY_ALIAS" \
+            --ks-pass env:SIGNING_KEYSTORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$APK" app/build/outputs/apk/release/app-release-unsigned.apk
 
-      - name: Verify signed APK and derive its tag
-        id: release_apk
-        shell: pwsh
+      - name: Verify identity, module scope and APK integrity
+        env:
+          APK: ${{ steps.version.outputs.apk }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          $dir = 'app/build/outputs/apk/release'
-          $metadata = Get-Content "$dir/output-metadata.json" -Raw | ConvertFrom-Json
-          $apk = $metadata.elements[0]
-          if ($metadata.elements.Count -ne 1 -or $apk.outputFile -ne 'app-release.apk' -or
-              $apk.versionName -notmatch '^\d+\.\d+\.\d+\z') { throw 'Expected one versioned release APK' }
-          $tag = "v$($apk.versionName)"
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) { throw 'Tag and APK differ' }
-          if (git tag --list $tag) {
-            $existing = git rev-parse --verify "refs/tags/$tag^{commit}"
-            if ($existing -ne $env:GITHUB_SHA) { throw 'Version already used' }
-          }
-          $path = "$dir/HyperDragShare-$tag.apk"
-          Copy-Item "$dir/app-release.apk" $path
-          $signer = Get-ChildItem "$env:ANDROID_HOME/build-tools/*/apksigner*" |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          & $signer.FullName verify $path
-          if ($LASTEXITCODE -ne 0) { throw 'Invalid release signature' }
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "path=$path" >> $env:GITHUB_OUTPUT
+          set -euo pipefail
+          cert=$(apksigner verify --verbose --print-certs "$APK")
+          echo "$cert"
+          grep -Fx 'Number of signers: 1' <<< "$cert"
+          expected='92a1c4dfa9cc4b0ac7ad88c14670a0c7949ab0b2435a505f6ec7f295d6209b7e'
+          [[ "$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$cert")" == "$expected" ]]
+          zipalign -c -P 16 4 "$APK"
+          badging=$(aapt2 dump badging "$APK")
+          grep -F "package: name='com.nirlvy.hyperdragshare'" <<< "$badging"
+          grep -F "versionName='${TAG#v}'" <<< "$badging"
+          if grep -Eq "^application-debuggable|^uses-permission: name='android.permission.INTERNET'" <<< "$badging"; then exit 1; fi
+          [[ "$(unzip -p "$APK" META-INF/xposed/scope.list | tr -d '\r')" == 'com.miui.contentextension' ]]
+          props=$(unzip -p "$APK" META-INF/xposed/module.prop | tr -d '\r')
+          grep -Fx 'staticScope=true' <<< "$props"
+          grep -Fx 'minApiVersion=102' <<< "$props"
+          entry=$(unzip -p "$APK" META-INF/xposed/java_init.list | tr -d '\r')
+          [[ -n "$entry" && "$entry" != *$'\n'* ]]
+          grep -Fx "com.leaf.hyperdragshare.codex.DragShareModule -> $entry:" app/build/outputs/mapping/release/mapping.txt
+          unzip -tq "$APK"
+          sha256sum "$APK"
 
-      - name: Create GitHub release
+      - name: Publish the single verified APK
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release_apk.outputs.tag }}
-          APK: ${{ steps.release_apk.outputs.path }}
-        run: >-
-          gh release create "$TAG" "$APK"
-          --target "$GITHUB_SHA"
-          --title "HyperDragShare $TAG"
-          --generate-notes
+          TAG: ${{ steps.version.outputs.tag }}
+          APK: ${{ steps.version.outputs.apk }}
+        run: |
+          notes="docs/releases/$TAG.md"
+          args=(--generate-notes)
+          if [[ -s "$notes" ]]; then args=(--notes-file "$notes"); fi
+          gh release create "$TAG" "$APK" --target "$GITHUB_SHA" \
+            --title "HyperDragShare $TAG" "${args[@]}"

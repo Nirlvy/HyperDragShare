@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本：`1.9.9`，`versionCode 94`。
+- 当前版本为 `1.9.10`，`versionCode 95`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -75,7 +75,7 @@
     线性菜单，环形离开展开面板区域时折叠；同一手势重新进入触发区后都应允许再次展开。
 12. 首页激活状态只有“正在检测/未激活/部分激活/已激活”四态，不再显示提示信息：无 Root 是
     未激活；传送门模式下当前版本未注入或传送门 Root 权限不可用是部分激活；无障碍模式下服务
-    未启用、未连接或 Root 输入未就绪是部分激活。逐项结论必须继续按来源顺序显示在“检测项”
+    未启用、未连接或 Root 输入未收到完整 DOWN 是部分激活。输入流打开和收到触摸分开报告，不能为此重复探测 Root。逐项结论必须继续按来源顺序显示在“检测项”
     卡片里（传送门模式为 Root 权限 →〔LSPosed 服务 → 模块作用域〕→ 传送门 Root 权限 →
     LSPosed 注入 → 传送门版本；无障碍模式为 Root 权限 → 无障碍服务 → 无障碍连接 →
     Root 输入），其中“LSPosed 注入”只能是检测中/已注入当前版本/旧版本仍在运行/传送门未运行/
@@ -141,7 +141,9 @@
 
 21. “长按 3 秒拖动”只在用户选择后启用。预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
     满 3 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
-    仅在原内容已锁定且稳定按住 2.5 秒后允许提前起拖，确认时间仍为 3 秒。
+    仅在原内容已锁定且稳定按住 2.5 秒后允许提前起拖，确认时间仍为 3 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
+    已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。按窗口类型和编号排除自身预览。
+    丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
     回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
 
 ## 代码地图
@@ -200,10 +202,10 @@
 每次行为变更至少运行：
 
 ```powershell
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前应有 237 个单元测试通过，APK 输出到
+当前有 258 个单元测试。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 
@@ -217,13 +219,11 @@ signingInfoFile=signing/qianming.txt
 签名信息文件按 `ALIAS`、`KEY_PASSWORD`、`KEYSTORE_PASSWORD` 的字段名与值交替保存。
 不要把 keystore、签名信息、口令或绝对本机路径提交到仓库。配置存在时，`assembleRelease` 会构建
 经 R8 压缩且已签名的 APK，输出为 `app\build\outputs\apk\release\app-release.apk`。
-云端 Release 使用 `SIGNING_KEYSTORE_PATH`、`SIGNING_KEYSTORE_PASSWORD`、`SIGNING_KEY_ALIAS` 和
-`SIGNING_KEY_PASSWORD` 环境变量配置同一 signingConfig；工作流只发布非 `-unsigned` 的 APK。
+云端由 `.github/workflows/release.yml` 在主线推送后正式发布。测试和 Gradle 构建不使用签名凭据。签名步骤单独从本仓库四项 Secrets 取值并运行 `apksigner`，检查证书、包名、模块入口和作用域后仅发布一个签名 APK。维护 `docs/releases/v<版本号>.md` 作为更新说明。不得用调试包替代正式包，也不要覆盖旧版本的标签。
 
-实机排查优先看以下日志：
+Debug 默认关闭。关闭时停用额外诊断、日志写入和分享结果探测，清空最近一次长按记录。经本轮授权的实机排查可在设置中打开 Debug，先看首页检测项和最近一次长按。选择系统日志时可用以下命令。
 
 ```powershell
-adb logcat -c
 adb logcat -v time | Select-String "DragShare|AndroidRuntime"
 ```
 
@@ -234,9 +234,8 @@ adb logcat -v time | Select-String "DragShare|AndroidRuntime"
 还有 `share outcome ... foreground=yes`；用户选择公共目录后中间两行变成 `shared copy created=true`、
 `intent image source=mediastore`，此时目标 UID 的 `openFile` 只在退回私有 authority 时出现。
 
-日志里不允许再出现触摸坐标。逐事件日志只保留非 MOVE 事件，`RootTouchSource` 的原始 evdev
-追踪限定在一次手势的前两帧；诊断价值来自每阶段一条语义行（`preview shown` 的文字长度与图片
-尺寸、`gesture summary` 的来源/事件数/时长/图片状态/落点目标、图片链路的四行），风格参考
+日志里不允许出现触摸坐标。逐事件日志只保留非 MOVE 事件，`RootTouchSource` 只在输入流前两帧记录事件类型和代码，去掉轴当前值。诊断信息包括 `preview shown` 的文字长度与图片
+尺寸、`gesture summary` 的来源/事件数/时长/图片状态/落点目标、图片链路的四行，风格参考
 `E:\workspace\InstallerX-Revived`。
 
 `probe/` 当前不是 `settings.gradle` 的模块，只可能残留历史验证构建缓存；除非用户明确要求，

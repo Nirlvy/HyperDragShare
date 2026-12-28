@@ -118,7 +118,7 @@ class QuickDragTest {
         val args = Bundle().apply {
             putString("tool", key)
             if (text) putString("text", "test") else putParcelable(
-                "image", Uri.parse("content://com.leaf.hyperdragshare.codex.share/shared/12345678-1234-1234-1234-123456789abc.png"),
+                "image", Uri.parse("content://${ImageStagingClient.AUTHORITY}/shared/12345678-1234-1234-1234-123456789abc.png"),
             )
         }
         val pending = MoreTargets.create(app, args).getParcelable("picker", PendingIntent::class.java)!!

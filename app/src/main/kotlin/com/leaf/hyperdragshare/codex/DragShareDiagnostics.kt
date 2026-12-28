@@ -26,6 +26,26 @@ internal object DragShareDiagnostics {
     }
     private val RUNTIME_CAPTURED_DESTINATION = AtomicInteger(Integer.MIN_VALUE)
     private val INPUT_INVENTORY_CAPTURED_DESTINATION = AtomicInteger(Integer.MIN_VALUE)
+    private val activeProcess = AtomicReference<Process?>()
+    private val epoch = AtomicInteger()
+
+    fun stop() {
+        epoch.incrementAndGet()
+        activeProcess.getAndSet(null)?.destroyForcibly()
+        RUNTIME_CAPTURED_DESTINATION.set(Integer.MIN_VALUE)
+        INPUT_INVENTORY_CAPTURED_DESTINATION.set(Integer.MIN_VALUE)
+    }
+
+    private fun submit(work: () -> Unit) {
+        val session = epoch.get()
+        EXECUTOR.execute {
+            if (session == epoch.get() && DragShareLog.isDebugEnabled()) work()
+        }
+    }
+
+    // getevent -lp lists the live axis value as well as the supported range.
+    private val currentAxisValue = Regex("""\bvalue\s+-?\d+,\s*""")
+    fun capabilitiesOnly(dump: String): String = currentAxisValue.replace(dump, "")
 
     fun captureRuntimeOnce(context: Context?, reason: String?, frameworkInfo: String?) {
         if (context == null || !DragShareLog.isDebugEnabled() ||
@@ -34,7 +54,7 @@ internal object DragShareDiagnostics {
             return
         }
         val applicationContext = context.applicationContext ?: context
-        EXECUTOR.execute { captureRuntime(applicationContext, reason, frameworkInfo) }
+        submit { captureRuntime(applicationContext, reason, frameworkInfo) }
     }
 
     fun captureInputInventory(
@@ -49,8 +69,8 @@ internal object DragShareDiagnostics {
             return
         }
         val devices = trimForLog(discoveredDevices)
-        val selected = trimForLog(selectedDeviceInfo)
-        EXECUTOR.execute {
+        val selected = capabilitiesOnly(trimForLog(selectedDeviceInfo))
+        submit {
             DragShareLog.d(TAG, "input inventory begin reason=" + safe(reason))
             if (devices.isNotEmpty()) {
                 DragShareLog.d(TAG, "input devices discovered by caller:\n" + devices)
@@ -69,7 +89,7 @@ internal object DragShareDiagnostics {
                     runRootCommand("cat /proc/bus/input/devices"),
             )
             if (selected.isEmpty()) {
-                DragShareLog.d(TAG, "root getevent -lp:\n" + runRootCommand("getevent -lp"))
+                DragShareLog.d(TAG, "root getevent -lp:\n" + capabilitiesOnly(runRootCommand("getevent -lp")))
             }
             DragShareLog.d(TAG, "input inventory end")
         }
@@ -85,8 +105,8 @@ internal object DragShareDiagnostics {
             return
         }
         val devices = trimForLog(discoveredDevices)
-        val selected = trimForLog(selectedDeviceInfo)
-        EXECUTOR.execute {
+        val selected = capabilitiesOnly(trimForLog(selectedDeviceInfo))
+        submit {
             DragShareLog.d(TAG, "input failure reason=" + safe(reason))
             if (devices.isNotEmpty()) {
                 DragShareLog.d(TAG, "input devices at failure:\n" + devices)
@@ -96,7 +116,7 @@ internal object DragShareDiagnostics {
             }
             DragShareLog.d(
                 TAG,
-                "root input capabilities at failure:\n" + runRootCommand("getevent -lp"),
+                "root input capabilities at failure:\n" + capabilitiesOnly(runRootCommand("getevent -lp")),
             )
         }
     }
@@ -156,12 +176,15 @@ internal object DragShareDiagnostics {
     }
 
     private fun runRootCommand(command: String): String {
+        if (!DragShareLog.isDebugEnabled()) return ""
         var process: Process? = null
         try {
             process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
             val commandProcess: Process = process
+            activeProcess.set(commandProcess)
+            if (!DragShareLog.isDebugEnabled()) return ""
             val output = AtomicReference("")
             val readFailure = AtomicReference<Throwable?>()
             val reader = Thread({
@@ -192,6 +215,7 @@ internal object DragShareDiagnostics {
         } catch (error: Throwable) {
             return "failed:" + error.javaClass.simpleName + ':' + safe(error.message)
         } finally {
+            activeProcess.compareAndSet(process, null)
             process?.destroy()
         }
     }

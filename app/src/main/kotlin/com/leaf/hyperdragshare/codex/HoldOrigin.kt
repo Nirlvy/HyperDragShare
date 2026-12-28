@@ -10,6 +10,13 @@ internal class HoldOrigin(
     private val sceneAtDown: Long,
 ) {
     @Volatile private var source: String? = null
+    @Volatile private var sourceWindow = -1
+
+    fun trackWindow(gesture: Long, windowId: Int) {
+        if (gesture == id && source == null && windowId >= 0) sourceWindow = windowId
+    }
+
+    fun lostWindow(windowId: Int): Boolean = windowId >= 0 && windowId == sourceWindow
 
     fun canSample(gesture: Long, scene: Long, now: Long): Boolean =
         gesture == id && scene == sceneAtDown && source == null && now - downAt in 0..SAMPLE_LIMIT_MS

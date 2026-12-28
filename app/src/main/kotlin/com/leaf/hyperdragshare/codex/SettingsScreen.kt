@@ -471,11 +471,81 @@ private fun HomePage(
 }
 
 @Composable
+private fun DragModePreference(
+    context: Context,
+    settings: DragShareSettings,
+    persist: (DragShareSettings) -> Unit,
+    onNeedsService: () -> Unit,
+) {
+    OverlayDropdownPreference(
+        title = "拖动方式",
+        summary = when {
+            settings.holdDrag ->
+                "按住原内容，菜单出现后别松手。满 3 秒看到小窗再拖动，视频取一帧"
+            settings.quickDrag ->
+                "按住约 0.25 秒随即向左或向右拖动，继续按住留给原应用"
+            else -> "按设置中的小窗触发方式拖动"
+        },
+        items = listOf("常规", "横拖优先", "长按 3 秒拖动"),
+        selectedIndex = when {
+            settings.holdDrag -> 2
+            settings.quickDrag -> 1
+            else -> 0
+        },
+        onSelectedIndexChange = { selected ->
+            val next = copySettings(
+                settings,
+                quickDrag = selected == 1,
+                holdDrag = selected == 2,
+            )
+            persist(next)
+            if (next.usesDragOverride &&
+                !AccessibilityRuntimeStatus.isServiceEnabled(context)
+            ) {
+                onNeedsService()
+            }
+        },
+    )
+}
+
+@Composable
+private fun AccessibilityEnableDialog(context: Context, onDismiss: () -> Unit) {
+    OverlayDialog(
+        show = true,
+        title = "开启无障碍服务",
+        summary = "请在系统设置中启用「${context.getString(R.string.accessibility_service_label)}」。按住时会读取起手文字或截取对应区域，拖动还需要 Root 输入。",
+        onDismissRequest = { onDismiss() },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TextButton(
+                text = "暂不",
+                onClick = { onDismiss() },
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "打开设置",
+                onClick = {
+                    onDismiss()
+                    openAccessibilitySettings(context)
+                },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+            )
+        }
+    }
+}
+
+@Composable
 private fun HomeActionsCard(
     context: Context,
     settings: DragShareSettings,
     persist: (DragShareSettings) -> Unit,
 ) {
+    var showAccessibilityDialog by remember { mutableStateOf(false) }
+    if (showAccessibilityDialog) AccessibilityEnableDialog(context) { showAccessibilityDialog = false }
     val restarting by ActivationMonitor.portalRestarting.collectAsState()
     val until = settings.pauseUntilMillis
     var paused by remember(until) { mutableStateOf(settings.isPaused()) }
@@ -493,20 +563,16 @@ private fun HomeActionsCard(
         else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { updateExpiry() }
     }
     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp)) {
-        if (settings.holdDrag) {
+        DragModePreference(context, settings, persist) { showAccessibilityDialog = true }
+        if (settings.holdDrag && settings.debugEnabled) {
             val latest by HoldDiagnostics.recent.collectAsState()
             BasicComponent(
-                title = "长按 3 秒拖动",
+                title = "最近一次长按",
                 summary = latest?.let {
                     val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it.time))
                     val duration = "${it.durationMs / 1000}.${it.durationMs % 1000 / 100}"
-                    "上次长按 $time，持续 ${duration} 秒\n${it.outcome.message}"
-                } ?: "尚未收到持续按压。请在其他应用原地按满 3 秒，松手后回来查看",
-            )
-        } else {
-            BasicComponent(
-                title = if (settings.quickDrag) "横拖优先" else "常规拖动",
-                summary = "可在设置中的「小窗与拖动」切换为长按 3 秒拖动",
+                    "$time · ${duration} 秒\n${it.outcome.message}"
+                } ?: "暂无记录。确认下方 Root 输入已收到触摸，再到其他应用按满 3 秒，松手后返回查看。",
             )
         }
         ArrowPreference(
@@ -550,7 +616,7 @@ private fun SettingsPage(
     val exportLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { destination ->
-        if (destination != null) {
+        if (destination != null && settings.debugEnabled) {
             coroutineScope.launch {
                 val failure = withContext(Dispatchers.IO) {
                     try {
@@ -637,35 +703,7 @@ private fun SettingsPage(
             }
             item(key = "touch-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    OverlayDropdownPreference(
-                        title = "拖动方式",
-                        summary = when {
-                            settings.holdDrag ->
-                                "用无障碍暂存按下处的文字或局部画面，视频只取一帧。弹出菜单也别松手，按满 3 秒后拖动小窗"
-                            settings.quickDrag ->
-                                "按住约 0.25 秒随即向左或向右拖动，继续按住留给原应用"
-                            else -> "使用下方的小窗触发设置"
-                        },
-                        items = listOf("常规", "横拖优先", "长按 3 秒拖动"),
-                        selectedIndex = when {
-                            settings.holdDrag -> 2
-                            settings.quickDrag -> 1
-                            else -> 0
-                        },
-                        onSelectedIndexChange = { selected ->
-                            val next = copySettings(
-                                settings,
-                                quickDrag = selected == 1,
-                                holdDrag = selected == 2,
-                            )
-                            persist(next)
-                            if (next.usesDragOverride &&
-                                !AccessibilityRuntimeStatus.isServiceEnabled(context)
-                            ) {
-                                showAccessibilityDialog = true
-                            }
-                        },
-                    )
+                    DragModePreference(context, settings, persist) { showAccessibilityDialog = true }
                     if (!settings.usesDragOverride) OverlayDropdownPreference(
                         title = "小窗触发方式",
                         summary = when {
@@ -1210,39 +1248,29 @@ private fun SettingsPage(
             }
 
             item(key = "logging-title") {
-                SmallTitle(text = "日志")
+                SmallTitle(text = "调试")
             }
             item(key = "logging-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
-                    OverlayDropdownPreference(
-                        title = "日志输出等级",
-                        summary = when (settings.logLevel) {
-                            DragShareSettings.LOG_LEVEL_DISABLED -> "不输出模块日志"
-                            DragShareSettings.LOG_LEVEL_DEBUG -> "记录运行环境与输入诊断步骤"
-                            else -> "记录当前常规运行信息"
+                    SwitchPreference(
+                        title = "Debug",
+                        summary = if (settings.debugEnabled) {
+                            "记录运行与输入诊断。三秒模式下，可在首页查看最近一次长按结果。"
+                        } else {
+                            "开启后可查看长按失败原因和运行日志"
                         },
-                        items = listOf("禁用", "信息（默认）", "调试"),
-                        selectedIndex = settings.logLevel.coerceIn(
-                            DragShareSettings.LOG_LEVEL_DISABLED,
-                            DragShareSettings.LOG_LEVEL_DEBUG,
-                        ),
-                        onSelectedIndexChange = { selected ->
-                            val next = copySettings(settings, logLevel = selected)
-                            persist(next)
-                            DragShareDiagnostics.captureRuntimeOnce(
-                                context,
-                                "logging level changed",
-                                null,
-                            )
-                            DragShareDiagnostics.captureInputInventory(
-                                context,
-                                "logging level changed",
-                                null,
-                                null,
-                            )
+                        checked = settings.debugEnabled,
+                        onCheckedChange = { enabled ->
+                            val level = if (enabled) DragShareSettings.LOG_LEVEL_DEBUG
+                                else DragShareSettings.LOG_LEVEL_DISABLED
+                            persist(copySettings(settings, logLevel = level))
+                            if (enabled) {
+                                DragShareDiagnostics.captureRuntimeOnce(context, "debug enabled", null)
+                                DragShareDiagnostics.captureInputInventory(context, "debug enabled", null, null)
+                            }
                         },
                     )
-                    if (settings.logLevel != DragShareSettings.LOG_LEVEL_DISABLED) {
+                    if (settings.debugEnabled) {
                         OverlayDropdownPreference(
                             title = "日志保存位置",
                             summary = if (settings.logDestination
@@ -1274,9 +1302,7 @@ private fun SettingsPage(
                             },
                         )
                     }
-                    AnimatedVisibility(
-                        visible = settings.logDestination == DragShareSettings.LOG_DESTINATION_FILE,
-                    ) {
+                    if (settings.debugEnabled && settings.logDestination == DragShareSettings.LOG_DESTINATION_FILE) {
                         ArrowPreference(
                             title = "导出日志",
                             summary = "将当前日志保存到所选位置",
@@ -1292,32 +1318,7 @@ private fun SettingsPage(
                 Spacer(modifier = Modifier.height(bottomInnerPadding + 20.dp))
             }
         }
-        OverlayDialog(
-            show = showAccessibilityDialog,
-            title = "开启无障碍服务",
-            summary = "无障碍内容获取需要开启“HyperDragShare”服务。",
-            onDismissRequest = { showAccessibilityDialog = false },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TextButton(
-                    text = "暂不",
-                    onClick = { showAccessibilityDialog = false },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "打开设置",
-                    onClick = {
-                        showAccessibilityDialog = false
-                        openAccessibilitySettings(context)
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                )
-            }
-        }
+        if (showAccessibilityDialog) AccessibilityEnableDialog(context) { showAccessibilityDialog = false }
     }
 }
 

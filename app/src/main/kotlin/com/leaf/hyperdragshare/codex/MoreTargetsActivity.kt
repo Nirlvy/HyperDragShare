@@ -99,7 +99,7 @@ internal object MoreTargets {
         }
         val reply = context.contentResolver.call(ImageStagingClient.BASE_URI, METHOD, null, data)
         val picker = requireNotNull(reply?.getParcelable(PICKER, PendingIntent::class.java))
-        require(picker.creatorPackage == "com.leaf.hyperdragshare.codex")
+        require(picker.creatorPackage == BuildConfig.APPLICATION_ID)
         // Send while the user-selected drag overlay is still visible.
         val opts = ActivityOptions.makeBasic()
         if (Build.VERSION.SDK_INT >= 34) {

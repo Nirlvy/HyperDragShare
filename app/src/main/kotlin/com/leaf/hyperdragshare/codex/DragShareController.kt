@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Insets
 import android.graphics.Outline
 import android.graphics.PixelFormat
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +27,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
@@ -396,7 +398,16 @@ internal class DragShareController(
             tryStartPreview(x, y)
             if (active) {
                 startBackgroundBlockerIfEnabled()
-                handlePointerOnMain(x, y)
+                if (!portal && settings.holdDrag) {
+                    // The last half-second of motion can position the preview, but cannot
+                    // select a target that was not yet visible to the user.
+                    session?.holdPreviewPoint = PointF(x, y)
+                    lastX = x
+                    lastY = y
+                    updatePreviewPosition(x, y)
+                } else {
+                    handlePointerOnMain(x, y)
+                }
             }
         }
     }
@@ -1212,6 +1223,20 @@ internal class DragShareController(
             return
         }
         if (!active) return
+        val previewPoint = session?.holdPreviewPoint
+        if (previewPoint != null) {
+            if (action == MotionEvent.ACTION_UP) {
+                cancelGestureOnMain()
+                return
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                val dx = x - previewPoint.x
+                val dy = y - previewPoint.y
+                val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+                if (dx * dx + dy * dy <= slop * slop) return
+                session?.holdPreviewPoint = null
+            }
+        }
         recordPointer(action, source)
         // Only pilfer once the authoritative root stream has produced an
         // event. The MIUI fallback cannot safely consume its synthetic cancel.
@@ -1608,10 +1633,7 @@ internal class DragShareController(
                 .setInterpolator(DecelerateInterpolator(1.5f))
                 .start()
             updatePreviewPosition(lastX, lastY)
-            log(
-                "linear menu restored pointerY=" + Math.round(lastY) +
-                    " menuTop=" + menuTop,
-            )
+            log("linear menu restored")
             currentMenu.post { updateSelectedTarget(lastX, lastY) }
             return
         }
@@ -1627,7 +1649,7 @@ internal class DragShareController(
                 modernMenu.showAnimated()
             }
             updatePreviewPosition(lastX, lastY)
-            log("modern menu shown pointerY=" + Math.round(lastY) + " menuTop=" + menuTop)
+            log("modern menu shown")
             currentMenu.post { updateSelectedTarget(lastX, lastY) }
             return
         }
@@ -1639,7 +1661,7 @@ internal class DragShareController(
             }
             menuShown = true
             updatePreviewPosition(lastX, lastY)
-            log("menu shown pointerY=" + Math.round(lastY) + " menuTop=" + menuTop)
+            log("menu shown")
             if (isPortalStyle()) {
                 val glow = glowView
                 if (glow != null) {
@@ -2668,6 +2690,7 @@ internal class DragShareController(
         var stagedUri: Uri? = null
         var stagedAtUptime: Long = 0L
         var pointerEvents: Int = 0
+        var holdPreviewPoint: PointF? = null
         var pendingTarget: ShareTarget? = null
         var cancelled: Boolean = false
     }
