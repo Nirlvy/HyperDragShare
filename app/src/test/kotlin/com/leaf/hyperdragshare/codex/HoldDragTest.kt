@@ -25,7 +25,7 @@ class HoldDragTest {
         var moves = 0
         var releases = 0
         lateinit var origin: HoldOrigin
-        val detector = LongPressGestureDetector(250, 10f, this, { now }, this, holdDrag = true)
+        val detector = LongPressGestureDetector(250, 10f, this, { now }, this)
         val id get() = detector.currentGestureId()
 
         override fun postDelayed(runnable: Runnable, delayMillis: Long) {
@@ -222,7 +222,7 @@ class HoldDragTest {
     }
 
     @Test
-    fun heldContentShowsWithoutAnExtraPullExceptForExplicitAppRules() {
+    fun onlyContentRestrictionsCanRejectAConfirmedHold() {
         val app = RuntimeEnvironment.getApplication()
         val controller = DragShareController(app, OverlayWindowPolicy.accessibility())
         val text = CapturedContent.text("original text", "example.app", null)
@@ -235,7 +235,7 @@ class HoldDragTest {
                 })
                 controller.show(text, 100f, 200f, settings)
                 controller.onRootDragSessionStarted(100f, 200f)
-                assertEquals(rule, rule == "INHERIT" || rule == "TEXT", controller.isActive())
+                assertEquals(rule, rule !in setOf("OFF", "IMAGE"), controller.isActive())
                 controller.cancelActiveSession()
             }
         } finally {

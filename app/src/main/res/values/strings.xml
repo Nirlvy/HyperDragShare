@@ -2,9 +2,9 @@
 <resources>
     <string name="tile_title">拖动分享</string>
     <string name="app_name">HyperDragShare</string>
-    <string name="xposed_description">HyperDragShare · Nirlvy，为传送门增加跟手预览、分享菜单、文本分词和图片保存</string>
+    <string name="xposed_description">HyperDragShare · Nirlvy，长按图文 3 秒，拖到目标松手分享。启用模块可减少小米传送门的重复浮卡。</string>
     <string name="accessibility_service_label">HyperDragShare · Nirlvy</string>
-    <string name="accessibility_service_description">按住时读取对应文字，或截取图片和视频画面的可见区域。跟手拖动需要 Root 来读取按下、移动和松手事件。</string>
+    <string name="accessibility_service_description">按住时读取所选文字或截取图片、视频的可见区域。持续按住 3 秒后显示拖动小窗。跟手拖动需要 Root 读取按下、移动和松手事件。</string>
     <string name="copy_tips">已复制所选文字</string>
     <string name="a_msg_no_words">没有可分词的文字</string>
     <string name="bigbang_overlay_title">文本分词</string>

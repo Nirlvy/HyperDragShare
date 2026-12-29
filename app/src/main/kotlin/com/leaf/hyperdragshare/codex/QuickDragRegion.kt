@@ -14,8 +14,6 @@ internal object QuickDragRegion {
         density: Float,
         settings: DragShareSettings,
     ): AccessibilityCandidateSelector.Selection? {
-        if (!settings.usesDragOverride) return selection
-        // Both gestures target what is under the finger. Only the timing of capture differs.
         val selected = HoldMediaRegion.select(selection, nodes, x, y, width, height, density, settings)
         if (!settings.imageSharingEnabled || (selected != null && !selected.isImage())) return selected
 

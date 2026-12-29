@@ -52,22 +52,18 @@ class HoldDragSettingsTest {
     }
 
     @Test
-    fun freshSettingsAndLegacyQuickDragKeepTheirModes() {
-        val fresh = DragShareSettings.readLocal(app)
-        assertFalse(fresh.holdDrag)
-        assertFalse(fresh.usesDragOverride)
-        assertTrue(fresh.isPortalCaptureMode())
-
-        prefs.edit().putBoolean("quick_drag", true).apply()
-        val legacy = DragShareSettings.readLocal(app)
-        assertTrue(legacy.quickDrag)
-        assertFalse(legacy.holdDrag)
-        assertTrue(legacy.usesDragOverride)
-        assertTrue(legacy.isAccessibilityCaptureMode())
+    fun freshSettingsAndLegacyQuickDragBothUseTheThreeSecondHold() {
+        for (quick in listOf(false, true)) {
+            prefs.edit().putBoolean("quick_drag", quick).putBoolean("hold_drag", false).apply()
+            val current = DragShareSettings.readLocal(app)
+            assertTrue(current.isAccessibilityCaptureMode())
+            assertTrue(current.toBundle().getBoolean("hold_drag"))
+            assertFalse(current.toBundle().getBoolean("quick_drag"))
+        }
     }
 
     @Test
-    fun holdModePersistsAndDisablingItRestoresNormalSettings() {
+    fun legacyTimingCannotDisableTheHoldAndOrientationStillRoundTrips() {
         val original = DragShareSettings.fromBundle(Bundle().apply {
             putBoolean("hold_drag", true)
             putInt("content_capture_mode", DragShareSettings.CONTENT_CAPTURE_PORTAL)
@@ -82,10 +78,8 @@ class HoldDragSettingsTest {
 
         val stored = DragShareSettings.readLocal(app)
         val roundTripped = DragShareSettings.fromBundle(stored.toBundle())
-        assertTrue(roundTripped.holdDrag)
-        assertTrue(roundTripped.usesDragOverride)
         assertTrue(roundTripped.isAccessibilityCaptureMode())
-        assertEquals(250, roundTripped.resolveAccessibilityLongPressTimeoutMillis(500))
+        assertEquals(250L, LongPressGestureDetector.PREFETCH_MS)
         assertTrue(
             roundTripped.isAccessibilityRecognitionEnabledForOrientation(
                 Configuration.ORIENTATION_LANDSCAPE,
@@ -96,11 +90,11 @@ class HoldDragSettingsTest {
             putBoolean("hold_drag", false)
         }).saveLocal(app)
         val restored = DragShareSettings.readLocal(app)
-        assertFalse(restored.usesDragOverride)
-        assertTrue(restored.isPortalCaptureMode())
+        assertTrue(restored.toBundle().getBoolean("hold_drag"))
+        assertTrue(restored.isAccessibilityCaptureMode())
         assertEquals(DragShareSettings.PREVIEW_TOWARD_MENU, restored.previewTrigger)
         assertEquals(36, restored.previewDistanceDp)
-        assertEquals(650, restored.resolveAccessibilityLongPressTimeoutMillis(500))
+        assertEquals(650, restored.accessibilityLongPressTimeoutMillis)
         assertEquals(150, restored.accessibilityRecognitionSensitivityPercent)
     }
 
@@ -112,10 +106,10 @@ class HoldDragSettingsTest {
                 remove("quick_drag")
                 remove("hold_drag")
             }
-            assertTrue(DragShareSettings.fromBundle(oldReader).isAccessibilityCaptureMode())
-            assertTrue(DragShareSettings.fromBundle(prefs.toBundle().apply { remove(mode) }).isPortalCaptureMode())
+            assertEquals(DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY, oldReader.getInt("content_capture_mode"))
+            assertTrue(DragShareSettings.fromBundle(prefs.toBundle().apply { remove(mode) }).isAccessibilityCaptureMode())
         }
-        assertTrue(DragShareSettings.fromBundle(DragShareSettings.defaults().toPortalBundle()).isPortalCaptureMode())
+        assertTrue(DragShareSettings.fromBundle(DragShareSettings.defaults().toPortalBundle()).isAccessibilityCaptureMode())
     }
 
     @Test
@@ -127,11 +121,11 @@ class HoldDragSettingsTest {
             putBoolean("hold_drag", true)
         })
         for (settings in listOf(fromPrefs, fromBundle)) {
-            assertTrue(settings.holdDrag)
-            assertFalse(settings.quickDrag)
+            assertTrue(settings.toBundle().getBoolean("hold_drag"))
+            assertTrue(settings.isAccessibilityCaptureMode())
             assertFalse(settings.toBundle().getBoolean("quick_drag"))
         }
         fromPrefs.saveLocal(app)
-        assertFalse(prefs.getBoolean("quick_drag", true))
+        assertFalse(prefs.contains("quick_drag"))
     }
 }

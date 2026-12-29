@@ -26,17 +26,17 @@ internal class DragShareSettings(
     closeMenuWhenPointerLeaves: Boolean,
     hiddenTargetKeys: Set<String>?,
     targetOrder: List<String>?,
-    contentCaptureMode: Int,
-    accessibilityLandscapeRecognitionEnabled: Boolean,
-    accessibilityBlacklistedPackages: Set<String>?,
-    accessibilityLongPressTimeoutMillis: Int,
-    accessibilityRecognitionSensitivityPercent: Int,
-    preloadTextSegmenter: Boolean,
-    modernBlurRadiusDp: Int,
-    modernGlassOpacityPercent: Int,
-    logLevel: Int,
-    logDestination: Int,
-    sharedCopyLocation: Int,
+    accessibilityLandscapeRecognitionEnabled: Boolean = DEFAULT_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED,
+    accessibilityBlacklistedPackages: Set<String>? = emptySet(),
+    accessibilityLongPressTimeoutMillis: Int = DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
+    accessibilityRecognitionSensitivityPercent: Int = DEFAULT_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT,
+    preloadTextSegmenter: Boolean = DEFAULT_PRELOAD_TEXT_SEGMENTER,
+    modernBlurRadiusDp: Int = DEFAULT_MODERN_BLUR_RADIUS_DP,
+    modernGlassOpacityPercent: Int = DEFAULT_MODERN_GLASS_OPACITY_PERCENT,
+    logLevel: Int = DEFAULT_LOG_LEVEL,
+    logDestination: Int = DEFAULT_LOG_DESTINATION,
+    sharedCopyLocation: Int = DEFAULT_SHARED_COPY_LOCATION,
+    // Legacy portal geometry only. It never gates the accessibility preview.
     previewTrigger: Int = PREVIEW_EDGE,
     previewDistanceDp: Int = DEFAULT_PREVIEW_DISTANCE_DP,
     val accessibilitySkipEditableControls: Boolean = true,
@@ -52,14 +52,9 @@ internal class DragShareSettings(
     val suggestions: Boolean = true,
     val compactMenu: Boolean = true,
     val hapticFeedback: Boolean = true,
-    val appRules: String = "",
-    quickDrag: Boolean = false,
+    appRules: String = "",
     val customActions: String = "",
-    val holdDrag: Boolean = false,
 ) {
-    val quickDrag = quickDrag && !holdDrag
-    val usesDragOverride: Boolean get() = quickDrag || holdDrag
-
     val previewTrigger = when (previewTrigger) {
         PREVIEW_IMMEDIATE, PREVIEW_TOWARD_MENU, PREVIEW_EDGE -> previewTrigger
         else -> PREVIEW_AFTER_MOVE
@@ -67,6 +62,7 @@ internal class DragShareSettings(
     val previewDistanceDp = previewDistanceDp.coerceIn(MIN_PREVIEW_DISTANCE_DP, MAX_PREVIEW_DISTANCE_DP)
 
     val rules = AppRule.decode(appRules)
+    val appRules = AppRule.encode(rules)
 
     val customTargets by lazy { MenuAlias.decode(aliases) }
 
@@ -83,8 +79,8 @@ internal class DragShareSettings(
 
     val colorMode: Int
 
-    val normalCaptureMode = normalizeContentCaptureMode(contentCaptureMode)
-    val contentCaptureMode: Int
+    // Even old, incomplete or missing provider responses must leave recognition to the service.
+    val contentCaptureMode: Int get() = CONTENT_CAPTURE_ACCESSIBILITY
 
     val uiStyle: Int
 
@@ -138,11 +134,6 @@ internal class DragShareSettings(
     /** Full constructor including diagnostic logging configuration. */
     init {
         this.colorMode = if (colorMode == COLOR_DARK) COLOR_DARK else COLOR_LIGHT
-        this.contentCaptureMode = if (usesDragOverride) {
-            CONTENT_CAPTURE_ACCESSIBILITY
-        } else {
-            normalCaptureMode
-        }
         this.uiStyle = if (uiStyle == STYLE_SIMPLE ||
             uiStyle == STYLE_PORTAL ||
             uiStyle == STYLE_CIRCLE ||
@@ -336,223 +327,6 @@ internal class DragShareSettings(
         closeMenuWhenPointerLeaves: Boolean,
         hiddenTargetKeys: Set<String>?,
         targetOrder: List<String>?,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        DEFAULT_CONTENT_CAPTURE_MODE,
-    )
-
-    /** Full constructor. Invalid capture modes intentionally migrate to the portal default. */
-    constructor(
-        colorMode: Int,
-        uiStyle: Int,
-        edgeTriggerDp: Int,
-        scrollSpeedDpPerSecond: Int,
-        blockBackgroundScroll: Boolean,
-        textSharingEnabled: Boolean,
-        imageSharingEnabled: Boolean,
-        simpleMenuPosition: Int,
-        simpleMenuOpacityPercent: Int,
-        simpleMenuCornerRadiusDp: Int,
-        simpleMenuEdgeDistanceDp: Int,
-        iconOpacityPercent: Int,
-        closeMenuWhenPointerLeaves: Boolean,
-        hiddenTargetKeys: Set<String>?,
-        targetOrder: List<String>?,
-        contentCaptureMode: Int,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        contentCaptureMode,
-        DEFAULT_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED,
-        emptySet(),
-    )
-
-    /** Full constructor including accessibility-only recognition settings. */
-    constructor(
-        colorMode: Int,
-        uiStyle: Int,
-        edgeTriggerDp: Int,
-        scrollSpeedDpPerSecond: Int,
-        blockBackgroundScroll: Boolean,
-        textSharingEnabled: Boolean,
-        imageSharingEnabled: Boolean,
-        simpleMenuPosition: Int,
-        simpleMenuOpacityPercent: Int,
-        simpleMenuCornerRadiusDp: Int,
-        simpleMenuEdgeDistanceDp: Int,
-        iconOpacityPercent: Int,
-        closeMenuWhenPointerLeaves: Boolean,
-        hiddenTargetKeys: Set<String>?,
-        targetOrder: List<String>?,
-        contentCaptureMode: Int,
-        accessibilityLandscapeRecognitionEnabled: Boolean,
-        accessibilityBlacklistedPackages: Set<String>?,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        contentCaptureMode,
-        accessibilityLandscapeRecognitionEnabled,
-        accessibilityBlacklistedPackages,
-        DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
-        DEFAULT_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT,
-    )
-
-    /** Full constructor including all accessibility-only recognition settings. */
-    constructor(
-        colorMode: Int,
-        uiStyle: Int,
-        edgeTriggerDp: Int,
-        scrollSpeedDpPerSecond: Int,
-        blockBackgroundScroll: Boolean,
-        textSharingEnabled: Boolean,
-        imageSharingEnabled: Boolean,
-        simpleMenuPosition: Int,
-        simpleMenuOpacityPercent: Int,
-        simpleMenuCornerRadiusDp: Int,
-        simpleMenuEdgeDistanceDp: Int,
-        iconOpacityPercent: Int,
-        closeMenuWhenPointerLeaves: Boolean,
-        hiddenTargetKeys: Set<String>?,
-        targetOrder: List<String>?,
-        contentCaptureMode: Int,
-        accessibilityLandscapeRecognitionEnabled: Boolean,
-        accessibilityBlacklistedPackages: Set<String>?,
-        accessibilityLongPressTimeoutMillis: Int,
-        accessibilityRecognitionSensitivityPercent: Int,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        contentCaptureMode,
-        accessibilityLandscapeRecognitionEnabled,
-        accessibilityBlacklistedPackages,
-        accessibilityLongPressTimeoutMillis,
-        accessibilityRecognitionSensitivityPercent,
-        DEFAULT_PRELOAD_TEXT_SEGMENTER,
-    )
-
-    /** Full constructor including all accessibility settings and tokenizer warm-up preference. */
-    constructor(
-        colorMode: Int,
-        uiStyle: Int,
-        edgeTriggerDp: Int,
-        scrollSpeedDpPerSecond: Int,
-        blockBackgroundScroll: Boolean,
-        textSharingEnabled: Boolean,
-        imageSharingEnabled: Boolean,
-        simpleMenuPosition: Int,
-        simpleMenuOpacityPercent: Int,
-        simpleMenuCornerRadiusDp: Int,
-        simpleMenuEdgeDistanceDp: Int,
-        iconOpacityPercent: Int,
-        closeMenuWhenPointerLeaves: Boolean,
-        hiddenTargetKeys: Set<String>?,
-        targetOrder: List<String>?,
-        contentCaptureMode: Int,
-        accessibilityLandscapeRecognitionEnabled: Boolean,
-        accessibilityBlacklistedPackages: Set<String>?,
-        accessibilityLongPressTimeoutMillis: Int,
-        accessibilityRecognitionSensitivityPercent: Int,
-        preloadTextSegmenter: Boolean,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        contentCaptureMode,
-        accessibilityLandscapeRecognitionEnabled,
-        accessibilityBlacklistedPackages,
-        accessibilityLongPressTimeoutMillis,
-        accessibilityRecognitionSensitivityPercent,
-        preloadTextSegmenter,
-        DEFAULT_MODERN_BLUR_RADIUS_DP,
-        DEFAULT_MODERN_GLASS_OPACITY_PERCENT,
-    )
-
-    /**
-     * Compatibility constructor for the per-payload copy switches used before copy actions
-     * became independently visible menu targets.
-     */
-    constructor(
-        colorMode: Int,
-        uiStyle: Int,
-        edgeTriggerDp: Int,
-        scrollSpeedDpPerSecond: Int,
-        blockBackgroundScroll: Boolean,
-        textSharingEnabled: Boolean,
-        imageSharingEnabled: Boolean,
-        simpleMenuPosition: Int,
-        simpleMenuOpacityPercent: Int,
-        simpleMenuCornerRadiusDp: Int,
-        simpleMenuEdgeDistanceDp: Int,
-        iconOpacityPercent: Int,
-        closeMenuWhenPointerLeaves: Boolean,
-        hiddenTargetKeys: Set<String>?,
-        targetOrder: List<String>?,
-        contentCaptureMode: Int,
         accessibilityLandscapeRecognitionEnabled: Boolean,
         accessibilityBlacklistedPackages: Set<String>?,
         accessibilityLongPressTimeoutMillis: Int,
@@ -580,7 +354,6 @@ internal class DragShareSettings(
             imageCopyEnabled,
         ),
         targetOrder,
-        contentCaptureMode,
         accessibilityLandscapeRecognitionEnabled,
         accessibilityBlacklistedPackages,
         accessibilityLongPressTimeoutMillis,
@@ -590,115 +363,6 @@ internal class DragShareSettings(
         DEFAULT_MODERN_GLASS_OPACITY_PERCENT,
     )
 
-    /** Full constructor including Miuix modern-overlay blur parameters. */
-    constructor(
-        colorMode: Int,
-        uiStyle: Int,
-        edgeTriggerDp: Int,
-        scrollSpeedDpPerSecond: Int,
-        blockBackgroundScroll: Boolean,
-        textSharingEnabled: Boolean,
-        imageSharingEnabled: Boolean,
-        simpleMenuPosition: Int,
-        simpleMenuOpacityPercent: Int,
-        simpleMenuCornerRadiusDp: Int,
-        simpleMenuEdgeDistanceDp: Int,
-        iconOpacityPercent: Int,
-        closeMenuWhenPointerLeaves: Boolean,
-        hiddenTargetKeys: Set<String>?,
-        targetOrder: List<String>?,
-        contentCaptureMode: Int,
-        accessibilityLandscapeRecognitionEnabled: Boolean,
-        accessibilityBlacklistedPackages: Set<String>?,
-        accessibilityLongPressTimeoutMillis: Int,
-        accessibilityRecognitionSensitivityPercent: Int,
-        preloadTextSegmenter: Boolean,
-        modernBlurRadiusDp: Int,
-        modernGlassOpacityPercent: Int,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        contentCaptureMode,
-        accessibilityLandscapeRecognitionEnabled,
-        accessibilityBlacklistedPackages,
-        accessibilityLongPressTimeoutMillis,
-        accessibilityRecognitionSensitivityPercent,
-        preloadTextSegmenter,
-        modernBlurRadiusDp,
-        modernGlassOpacityPercent,
-        DEFAULT_LOG_LEVEL,
-        DEFAULT_LOG_DESTINATION,
-    )
-
-    /** Backward-compatible constructor for callers that predate the shared-copy choice. */
-    constructor(
-    colorMode: Int,
-    uiStyle: Int,
-    edgeTriggerDp: Int,
-    scrollSpeedDpPerSecond: Int,
-    blockBackgroundScroll: Boolean,
-    textSharingEnabled: Boolean,
-    imageSharingEnabled: Boolean,
-    simpleMenuPosition: Int,
-    simpleMenuOpacityPercent: Int,
-    simpleMenuCornerRadiusDp: Int,
-    simpleMenuEdgeDistanceDp: Int,
-    iconOpacityPercent: Int,
-    closeMenuWhenPointerLeaves: Boolean,
-    hiddenTargetKeys: Set<String>?,
-    targetOrder: List<String>?,
-    contentCaptureMode: Int,
-    accessibilityLandscapeRecognitionEnabled: Boolean,
-    accessibilityBlacklistedPackages: Set<String>?,
-    accessibilityLongPressTimeoutMillis: Int,
-    accessibilityRecognitionSensitivityPercent: Int,
-    preloadTextSegmenter: Boolean,
-    modernBlurRadiusDp: Int,
-    modernGlassOpacityPercent: Int,
-    logLevel: Int,
-    logDestination: Int,
-    ) : this(
-        colorMode,
-        uiStyle,
-        edgeTriggerDp,
-        scrollSpeedDpPerSecond,
-        blockBackgroundScroll,
-        textSharingEnabled,
-        imageSharingEnabled,
-        simpleMenuPosition,
-        simpleMenuOpacityPercent,
-        simpleMenuCornerRadiusDp,
-        simpleMenuEdgeDistanceDp,
-        iconOpacityPercent,
-        closeMenuWhenPointerLeaves,
-        hiddenTargetKeys,
-        targetOrder,
-        contentCaptureMode,
-        accessibilityLandscapeRecognitionEnabled,
-        accessibilityBlacklistedPackages,
-        accessibilityLongPressTimeoutMillis,
-        accessibilityRecognitionSensitivityPercent,
-        preloadTextSegmenter,
-        modernBlurRadiusDp,
-        modernGlassOpacityPercent,
-        logLevel,
-        logDestination,
-        DEFAULT_SHARED_COPY_LOCATION,
-    )
-
     fun saveLocal(context: Context?) {
         if (context == null) {
             return
@@ -706,7 +370,7 @@ internal class DragShareSettings(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_COLOR_MODE, colorMode)
-            .putInt(KEY_CONTENT_CAPTURE_MODE, normalCaptureMode)
+            .putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
             .putInt(KEY_UI_STYLE, uiStyle)
             .putInt(KEY_EDGE_TRIGGER_DP, edgeTriggerDp)
             .putInt(KEY_SCROLL_SPEED, scrollSpeedDpPerSecond)
@@ -763,8 +427,8 @@ internal class DragShareSettings(
             .putBoolean(KEY_COMPACT_MENU, compactMenu)
             .putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
             .putString(KEY_APP_RULES, appRules)
-            .putBoolean(KEY_QUICK_DRAG, quickDrag)
-            .putBoolean(KEY_HOLD_DRAG, holdDrag)
+            .remove(KEY_QUICK_DRAG)
+            .putBoolean(KEY_HOLD_DRAG, true)
             .apply()
         DragShareLog.configure(this)
         DragShareLog.i(
@@ -774,16 +438,15 @@ internal class DragShareSettings(
         context.contentResolver.notifyChange(settingsUri(), null)
     }
 
-    // A running portal may predate the gesture flags. Send the effective capture source
-    // so it also yields to accessibility, without changing the saved normal mode.
+    // An already-injected older host also needs the effective source and confirmation flags.
     fun toPortalBundle(): Bundle = toBundle().apply {
-        putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
+        putInt(KEY_PREVIEW_TRIGGER, PREVIEW_IMMEDIATE)
     }
 
     fun toBundle(): Bundle {
         val result = Bundle()
         result.putInt(KEY_COLOR_MODE, colorMode)
-        result.putInt(KEY_CONTENT_CAPTURE_MODE, normalCaptureMode)
+        result.putInt(KEY_CONTENT_CAPTURE_MODE, contentCaptureMode)
         result.putInt(KEY_UI_STYLE, uiStyle)
         result.putInt(KEY_EDGE_TRIGGER_DP, edgeTriggerDp)
         result.putInt(KEY_SCROLL_SPEED, scrollSpeedDpPerSecond)
@@ -845,8 +508,8 @@ internal class DragShareSettings(
         result.putBoolean(KEY_COMPACT_MENU, compactMenu)
         result.putBoolean(KEY_HAPTIC_FEEDBACK, hapticFeedback)
         result.putString(KEY_APP_RULES, appRules)
-        result.putBoolean(KEY_QUICK_DRAG, quickDrag)
-        result.putBoolean(KEY_HOLD_DRAG, holdDrag)
+        result.putBoolean(KEY_QUICK_DRAG, false)
+        result.putBoolean(KEY_HOLD_DRAG, true)
         result.putString(KEY_CUSTOM_ACTIONS, customActions)
         return result
     }
@@ -867,23 +530,6 @@ internal class DragShareSettings(
     fun isAccessibilityRecognitionEnabledForOrientation(orientation: Int): Boolean =
         accessibilityLandscapeRecognitionEnabled ||
             orientation != Configuration.ORIENTATION_LANDSCAPE
-
-    fun resolveAccessibilityLongPressTimeoutMillis(systemTimeoutMillis: Int): Int {
-        if (usesDragOverride) return DRAG_PREFETCH_DELAY_MILLIS
-        if (accessibilityLongPressTimeoutMillis !=
-            DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS
-        ) {
-            return accessibilityLongPressTimeoutMillis
-        }
-        return clamp(
-            systemTimeoutMillis,
-            MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
-            MAX_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
-        )
-    }
-
-    fun accessibilityTouchSlopMultiplier(): Float =
-        accessibilityRecognitionSensitivityPercent / 100f
 
     fun isTargetVisible(key: String?): Boolean = when (key) {
         null -> false
@@ -931,7 +577,6 @@ internal class DragShareSettings(
 
         const val CONTENT_CAPTURE_PORTAL = 0
         const val CONTENT_CAPTURE_ACCESSIBILITY = 1
-        const val DEFAULT_CONTENT_CAPTURE_MODE = CONTENT_CAPTURE_PORTAL
 
         const val LOG_LEVEL_DISABLED = 0
         const val LOG_LEVEL_INFO = 1
@@ -1023,9 +668,7 @@ internal class DragShareSettings(
         const val DEFAULT_CLOSE_MENU_WHEN_POINTER_LEAVES = true
         const val DEFAULT_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED = false
         const val MIN_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS = 250
-        private const val DRAG_PREFETCH_DELAY_MILLIS = 250
-
-        /** Uses the platform long-press delay until the user moves the setting slider. */
+        // Retain the old tuning values on disk for compatibility only.
         const val DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS = 0
         const val MAX_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS = 1200
         const val MIN_ACCESSIBILITY_RECOGNITION_SENSITIVITY_PERCENT = 50
@@ -1119,7 +762,6 @@ internal class DragShareSettings(
             DEFAULT_CLOSE_MENU_WHEN_POINTER_LEAVES,
             emptySet(),
             emptyList(),
-            DEFAULT_CONTENT_CAPTURE_MODE,
         )
 
         fun readLocal(context: Context?): DragShareSettings {
@@ -1181,10 +823,6 @@ internal class DragShareSettings(
                 ),
                 hiddenTargetKeys,
                 parseKeys(preferences.getString(KEY_TARGET_ORDER, "")),
-                preferences.getInt(
-                    KEY_CONTENT_CAPTURE_MODE,
-                    DEFAULT_CONTENT_CAPTURE_MODE,
-                ),
                 preferences.getBoolean(
                     KEY_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED,
                     DEFAULT_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED,
@@ -1235,9 +873,7 @@ internal class DragShareSettings(
                 preferences.getBoolean(KEY_COMPACT_MENU, true),
                 preferences.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 preferences.getString(KEY_APP_RULES, "").orEmpty(),
-                quickDrag = preferences.getBoolean(KEY_QUICK_DRAG, false),
                 customActions = CustomActions.encoded(context),
-                holdDrag = preferences.getBoolean(KEY_HOLD_DRAG, false),
             )
         }
 
@@ -1318,10 +954,6 @@ internal class DragShareSettings(
                 ),
                 hiddenTargetKeys,
                 if (orderValues == null) emptyList() else orderValues,
-                bundle.getInt(
-                    KEY_CONTENT_CAPTURE_MODE,
-                    DEFAULT_CONTENT_CAPTURE_MODE,
-                ),
                 bundle.getBoolean(
                     KEY_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED,
                     DEFAULT_ACCESSIBILITY_LANDSCAPE_RECOGNITION_ENABLED,
@@ -1373,9 +1005,7 @@ internal class DragShareSettings(
                 bundle.getBoolean(KEY_COMPACT_MENU, true),
                 bundle.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 bundle.getString(KEY_APP_RULES, "").orEmpty(),
-                quickDrag = bundle.getBoolean(KEY_QUICK_DRAG, false),
                 customActions = bundle.getString(KEY_CUSTOM_ACTIONS, "").orEmpty(),
-                holdDrag = bundle.getBoolean(KEY_HOLD_DRAG, false),
             )
         }
 
@@ -1481,13 +1111,6 @@ internal class DragShareSettings(
                 position
             } else {
                 DEFAULT_SIMPLE_MENU_POSITION
-            }
-
-        private fun normalizeContentCaptureMode(mode: Int): Int =
-            if (mode == CONTENT_CAPTURE_ACCESSIBILITY) {
-                CONTENT_CAPTURE_ACCESSIBILITY
-            } else {
-                CONTENT_CAPTURE_PORTAL
             }
 
         private fun normalizeAccessibilityLongPressTimeout(timeoutMillis: Int): Int {

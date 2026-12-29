@@ -16,7 +16,7 @@ internal class HoldOrigin(
         if (gesture == id && source == null && windowId >= 0) sourceWindow = windowId
     }
 
-    fun lostWindow(windowId: Int): Boolean = windowId >= 0 && windowId == sourceWindow
+    fun ownsWindow(windowId: Int): Boolean = windowId >= 0 && windowId == sourceWindow
 
     fun matchesScene(scene: Long): Boolean = scene == sceneAtDown
 

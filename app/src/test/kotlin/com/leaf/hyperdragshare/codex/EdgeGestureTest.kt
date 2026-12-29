@@ -61,7 +61,7 @@ class EdgeGestureTest {
 
     @Test
     fun appRulesRoundTripWithHapticsAndPause() {
-        val rules = mapOf("a.one" to AppRule.TEXT, "b.two" to AppRule.EDGE, "c" to AppRule.INHERIT)
+        val rules = mapOf("a.one" to AppRule.TEXT, "b.two" to AppRule.IMAGE, "c" to AppRule.INHERIT)
         val prefs = settings {
             putString("app_rules", AppRule.encode(rules))
             putBoolean("haptic_feedback", false)
@@ -73,7 +73,7 @@ class EdgeGestureTest {
         assertFalse(copy.hapticFeedback)
         assertEquals(rules - "c", copy.rules)
         assertEquals(AppRule.TEXT, AppRule.resolve(copy, "a.one"))
-        assertEquals(AppRule.EDGE, AppRule.resolve(copy, null))
+        assertEquals(AppRule.OFF, AppRule.resolve(copy, null))
         assertEquals(AppRule.INHERIT, AppRule.resolve(copy, "b"))
         DragShareSettings.setPause(app, false)
         assertFalse(DragShareSettings.readLocal(app).isPaused())
@@ -87,9 +87,7 @@ class EdgeGestureTest {
         assertFalse(AppRule.IMAGE.allows(false))
         assertFalse(AppRule.OFF.allows(false))
         assertFalse(AppRule.OFF.allows(true))
-        assertEquals(3, AppRule.EDGE.trigger(0))
-        assertEquals(1, AppRule.DRAG.trigger(3))
-        assertEquals(2, AppRule.IMAGE.trigger(2))
+        assertTrue(AppRule.decode("x=EDGE\ny=DRAG").isEmpty())
         assertTrue(AppRule.decode("x=NEXT\n=TEXT\nfoo").isEmpty())
     }
 

@@ -67,42 +67,9 @@ internal object ModuleActivation {
         "am start --user current -n com.miui.contentextension/" +
             "com.miui.contentextension.setting.whitelist.BlacklistSettingActivity"
 
-    private val lock = Any()
-    private var portalRootProbeInFlight = false
-
     fun reportInjected(portalContext: Context?): Boolean {
         val extras = Bundle()
         extras.putLong(EXTRA_VERSION_CODE, BuildConfig.VERSION_CODE.toLong())
-        return reportPortalStatus(portalContext, extras)
-    }
-
-    /** Runs in the injected portal process so the root manager evaluates the portal UID. */
-    fun probePortalRootAccessAsync(portalContext: Context?) {
-        if (portalContext == null) {
-            return
-        }
-        val reportContext = portalContext.applicationContext ?: portalContext
-        synchronized(lock) {
-            if (portalRootProbeInFlight) {
-                return
-            }
-            portalRootProbeInFlight = true
-        }
-        Thread({
-            try {
-                reportPortalRootAccess(reportContext, hasRootAccess())
-            } finally {
-                synchronized(lock) {
-                    portalRootProbeInFlight = false
-                }
-            }
-        }, "DragShare-PortalRootCheck").start()
-    }
-
-    private fun reportPortalRootAccess(portalContext: Context?, rootGranted: Boolean): Boolean {
-        val extras = Bundle()
-        extras.putLong(EXTRA_VERSION_CODE, BuildConfig.VERSION_CODE.toLong())
-        extras.putBoolean(EXTRA_PORTAL_ROOT_GRANTED, rootGranted)
         return reportPortalStatus(portalContext, extras)
     }
 
@@ -110,8 +77,7 @@ internal object ModuleActivation {
         if (portalContext == null) {
             return false
         }
-        // Every report names the process it came from, including the root one: the module needs it
-        // to tell a portal that is still running an older build from one that is not running.
+        // Include the host pid so that an older injected process can be identified after an update.
         extras.putInt(EXTRA_PORTAL_PID, android.os.Process.myPid())
         return try {
             portalContext.contentResolver.call(

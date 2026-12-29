@@ -21,9 +21,10 @@ class PortalHostFloatWindowSuppressionTest {
             putLong("pause_until_millis", System.currentTimeMillis() + 60000L)
         })
         try {
+            assertFalse(PortalCardGuard.active(DragShareSettings.defaults(), 990))
             PortalCardGuard.claim(first, 1, 1000)
             assertTrue(PortalCardGuard.active(enabled, 1100))
-            assertFalse(PortalCardGuard.active(DragShareSettings.defaults(), 1100))
+            assertTrue(PortalCardGuard.active(DragShareSettings.defaults(), 1100))
             assertFalse(PortalCardGuard.active(paused, 1100))
             assertFalse(PortalCardGuard.active(enabled, 7000))
             PortalCardGuard.claim(next, 1, 8000)

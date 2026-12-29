@@ -140,12 +140,12 @@ class DragPreviewSessionTest {
     }
 
     @Test
-    fun accessibilityUsesMovementDuringCaptureAndSupportsImmediateMode() {
+    fun confirmedAccessibilityCaptureDoesNotWaitForAnExtraMove() {
         val service = DragShareController(app, OverlayWindowPolicy.accessibility())
         try {
             service.show(text, 100f, 100f, settings)
             service.onRootDragSessionStarted(100f, 101f)
-            assertFalse(service.isActive())
+            assertTrue(service.isActive())
             service.onRootDragSessionStarted(100f, 160f)
             assertTrue(service.isActive())
             service.cancelActiveSession()
@@ -162,8 +162,9 @@ class DragPreviewSessionTest {
         val service = DragShareController(app, OverlayWindowPolicy.accessibility())
         try {
             var down = true
-            service.show(text, 100f, 100f, settings) { down }
+            val completion = Runnable { service.show(text, 100f, 100f, settings) { down } }
             down = false
+            completion.run()
             service.onRootDragSessionStarted(100f, 160f)
             assertFalse(service.isActive())
         } finally {

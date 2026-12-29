@@ -7,6 +7,11 @@ internal object HoldMediaRegion {
         """^(?:image|photo|picture|(?:embedded\s+)?video|图片|图像|照片|视频)(?:$|[\s:：,，.。;；(（—-])""",
         RegexOption.IGNORE_CASE,
     )
+    // Some custom and Compose image tiles expose a filename as their only accessible label.
+    private val imageFile = Regex(
+        """[^\p{Cc}\\/:*?"<>|]{1,240}\.(?:png|jpe?g|webp|gif|heic|heif|avif|bmp)""",
+        RegexOption.IGNORE_CASE,
+    )
     private val mediaId = Regex(
         """(?:^|_)(?:(?:media|image|photo|video)_(?:preview|thumbnail|player|surface|view)|(?:post|media|content)_(?:image|photo|video))$""",
     )
@@ -99,9 +104,21 @@ internal object HoldMediaRegion {
                 )
         ) return Evidence.LABEL_OR_ID
 
-        // A self-drawn media leaf can expose only its hit box and long-click action.
         val shortSide = minOf(bounds.width(), bounds.height())
         val longSide = maxOf(bounds.width(), bounds.height())
+        // Do not reinterpret text rows, links, filenames in captions or the whole screen as pictures.
+        if (card && shortSide >= Evidence.FILENAME.minSizeDp * density && longSide <= shortSide * 3 &&
+            bounds.area() < screenArea * 0.8
+        ) {
+            val label = contentDescription.orEmpty().trim()
+            val value = text.orEmpty().trim()
+            if ((value.isEmpty() || value == label) && imageFile.matches(label)) return Evidence.FILENAME
+            if (leaf && (clickable || longClickable) && label.isEmpty() && imageFile.matches(value)) {
+                return Evidence.FILENAME
+            }
+        }
+
+        // A self-drawn media leaf can expose only its hit box and long-click action.
         if (name == "View" && leaf && longClickable && text.isNullOrBlank() &&
             contentDescription.isNullOrBlank() && shortSide >= Evidence.LONG_CLICKABLE_LEAF.minSizeDp * density &&
             longSide <= shortSide * 2f && bounds.area() < screenArea / 2
@@ -124,6 +141,7 @@ internal object HoldMediaRegion {
     private enum class Evidence(val minSizeDp: Float) {
         ROLE(20f),
         LABEL_OR_ID(44f),
+        FILENAME(72f),
         LONG_CLICKABLE_LEAF(80f),
     }
 

@@ -16,16 +16,20 @@ class LongPressGestureDetectorTest {
     fun timeoutStartsCaptureAndKeepsLatestPointerForDrag() {
         val callback = FakeCallback()
         val scheduler = FakeScheduler()
-        val detector = LongPressGestureDetector(
-            500L, 10f, callback, { 0L }, scheduler,
-        )
+        var now = 0L
+        val detector = LongPressGestureDetector(250L, 10f, callback, { now }, scheduler)
 
         detector.onPointerEvent(MotionEvent.ACTION_DOWN, 10f, 20f, 0L)
+        now = 250L
         scheduler.runPending()
         assertEquals(1, callback.longPressCount)
-        assertTrue(detector.beginDragging(detector.currentGestureId()))
-        detector.onPointerEvent(MotionEvent.ACTION_MOVE, 30f, 40f, 600L)
-        detector.onPointerEvent(MotionEvent.ACTION_UP, 30f, 40f, 620L)
+        val id = detector.currentGestureId()
+        assertFalse(detector.beginDragging(id))
+        detector.afterIntent(id) { assertTrue(detector.beginDragging(id)) }
+        now = 3000L
+        scheduler.runPending()
+        detector.onPointerEvent(MotionEvent.ACTION_MOVE, 30f, 40f, 3200L)
+        detector.onPointerEvent(MotionEvent.ACTION_UP, 30f, 40f, 3220L)
 
         assertEquals(2, callback.dragCount)
         assertEquals(LongPressGestureDetector.State.IDLE, detector.state())
@@ -64,11 +68,11 @@ class LongPressGestureDetectorTest {
         assertTrue(callback.cancelledCount > 0)
     }
 
-    private class Pull {
+    private class Press {
         val callback = FakeCallback()
         val timers = FakeScheduler()
         var now = 0L
-        val detector = LongPressGestureDetector(250L, 8f, callback, { now }, timers, 1f)
+        val detector = LongPressGestureDetector(250L, 8f, callback, { now }, timers)
         val id: Long get() = detector.currentGestureId()
         fun down() = event(MotionEvent.ACTION_DOWN)
         fun arm() {
@@ -81,96 +85,96 @@ class LongPressGestureDetectorTest {
     }
 
     @Test
-    fun shortHoldCapturesButRequiresHorizontalMovementBeforeActivating() {
-        for (direction in listOf(-1, 1)) with(Pull()) {
+    fun noDirectionCanConfirmAShortPress() {
+        for ((dx, dy) in listOf(30f to 0f, -30f to 0f, 0f to 25f, 0f to -25f)) with(Press()) {
             arm()
-            assertEquals(1, callback.longPressCount)
-            var count = 0
-            detector.afterIntent(id) { count++ }
+            var discarded = 0
+            detector.afterIntent(id, { discarded++ }) { error("premature confirmation") }
+            event(MotionEvent.ACTION_MOVE, dx, dy)
+            assertEquals(1, discarded)
             assertFalse(detector.beginDragging(id))
-            event(MotionEvent.ACTION_MOVE, 11f * direction, 2f)
-            assertEquals(0, count)
-            event(MotionEvent.ACTION_MOVE, 12f * direction, 2f)
-            event(MotionEvent.ACTION_MOVE, 18f * direction, 3f)
-            assertEquals(1, count)
-            assertTrue(detector.beginDragging(id))
-            event(MotionEvent.ACTION_UP)
-            assertEquals(1, callback.dragCount)
+            assertEquals(LongPressGestureDetector.State.IGNORED_UNTIL_UP, detector.state())
         }
     }
 
     @Test
-    fun horizontalMotionDuringClassificationIsRememberedUntilTheContentArrives() = with(Pull()) {
+    fun evenAnEarlyTimerMustWaitUntilThreeSeconds() = with(Press()) {
         arm()
-        event(MotionEvent.ACTION_MOVE, 21f)
-        now += 350
+        var count = 0
+        detector.afterIntent(id) { count++ }
+        now = 2999L
         timers.runPending()
-        var ran = false
-        detector.afterIntent(id) { ran = true }
-        assertTrue(ran)
+        assertEquals(0, count)
+        assertFalse(detector.beginDragging(id))
+        now++
+        timers.runPending()
+        assertEquals(1, count)
         assertTrue(detector.beginDragging(id))
     }
 
     @Test
-    fun verticalScrollCannotBecomeAShareByTurningSidewaysLater() = with(Pull()) {
+    fun turningAfterAnEarlyScrollCannotRearmTheHold() = with(Press()) {
         arm()
-        detector.afterIntent(id) { error("scroll triggered a share") }
-        event(MotionEvent.ACTION_MOVE, 5f, 8f)
-        event(MotionEvent.ACTION_MOVE, 50f, 9f)
+        event(MotionEvent.ACTION_MOVE, 0f, 15f)
+        now = 2900L
+        event(MotionEvent.ACTION_MOVE, 100f, 15f)
+        now = 3000L
+        timers.runPending()
         assertFalse(detector.beginDragging(id))
-        assertEquals(LongPressGestureDetector.State.IGNORED_UNTIL_UP, detector.state())
     }
 
     @Test
-    fun nativeHoldWinsIncludingWhenExpiryHandlerRunsLate() {
-        for (fire in listOf(true, false)) with(Pull()) {
-            arm()
-            now = 460L
-            if (fire) timers.runPending()
-            event(MotionEvent.ACTION_MOVE, 60f)
-            assertFalse(detector.beginDragging(id))
-            detector.afterIntent(id) { error("long hold triggered a share") }
-        }
+    fun noContentByTheDeadlineRejectsALateResult() = with(Press()) {
+        arm()
+        now = 3100L
+        timers.runPending()
+        var discarded = false
+        detector.afterIntent(id, { discarded = true }) { error("used late result") }
+        assertTrue(discarded)
+        assertFalse(detector.beginDragging(id))
     }
 
     @Test
-    fun releaseCancelAndNextContactDiscardDeferredTextAndImageCallbacks() {
+    fun releaseCancelAndNextContactDiscardDeferredCallbacks() {
         for (action in listOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_DOWN)) {
-            with(Pull()) {
+            with(Press()) {
                 arm()
-                val first = id
-                val staleTimer = timers.pending
-                detector.afterIntent(first) { error("stale work") }
-                event(action, 20f)
-                assertFalse(detector.beginDragging(first))
-                arm()
-                staleTimer?.run()
-                event(MotionEvent.ACTION_MOVE, 16f)
-                detector.afterIntent(first) { error("previous contact accepted") }
-                assertTrue(detector.beginDragging(id))
+                var discarded = 0
+                val previous = id
+                detector.afterIntent(id, { discarded++ }) { error("stale preview") }
+                val expired = timers.pending!!
+                event(action)
+                now = 3100L
+                expired.run()
+                assertEquals(1, discarded)
+                assertFalse(detector.beginDragging(previous))
             }
         }
     }
 
     @Test
-    fun ordinaryDragModeRequiresNoExtraMotionConfirmation() {
-        val timers = FakeScheduler()
-        val d = LongPressGestureDetector(500L, 8f, FakeCallback(), { 0L }, timers)
-        d.onPointerEvent(MotionEvent.ACTION_DOWN, 0f, 0f, 0L)
+    fun onlyTheMostRecentDeferredPayloadCanBeDelivered() = with(Press()) {
+        arm()
+        var discarded = 0
+        var confirmed = 0
+        detector.afterIntent(id, { discarded++ }) { error("replaced payload") }
+        detector.afterIntent(id, { discarded++ }) { confirmed++ }
+        now = 3000L
         timers.runPending()
-        var ready = false
-        d.afterIntent(d.currentGestureId()) { ready = true }
-        assertTrue(ready)
+        assertEquals(1, discarded)
+        assertEquals(1, confirmed)
     }
 
     @Test
-    fun serviceInterruptionDiscardsPullAndRemovesItsTimer() = with(Pull()) {
+    fun serviceDisconnectionDiscardsTheHoldAndRemovesItsTimer() = with(Press()) {
         arm()
-        detector.afterIntent(id) { error("cancelled") }
+        var discarded = 0
+        detector.afterIntent(id, { discarded++ }) { error("stopped") }
         detector.cancel()
-        assertEquals(null, timers.pending)
-        event(MotionEvent.ACTION_MOVE, 20f)
-        assertFalse(detector.beginDragging(id))
+        detector.cancel()
+        assertEquals(1, discarded)
+        assertTrue(timers.pending == null)
+        assertEquals(LongPressGestureDetector.State.IDLE, detector.state())
     }
 
     private class FakeCallback : LongPressGestureDetector.Callback {

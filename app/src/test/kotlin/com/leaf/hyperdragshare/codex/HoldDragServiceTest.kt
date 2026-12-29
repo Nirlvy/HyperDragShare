@@ -3,6 +3,7 @@ package com.leaf.hyperdragshare.codex
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
@@ -37,6 +38,7 @@ class HoldDragServiceTest {
         var role = "android.widget.TextView"
         var label = "Original"
         var password = false
+        var longClick = false
         var reads = 0
         var owner: AccessibilityWindowInfo? = null
 
@@ -49,6 +51,7 @@ class HoldDragServiceTest {
                 className = role
                 isVisibleToUser = true
                 isPassword = password
+                isLongClickable = longClick
                 text = label
                 owner?.let { Shadow.extract<ShadowAccessibilityNodeInfo>(this).setAccessibilityWindowInfo(it) }
                 setBoundsInScreen(Rect(30, 140, 250, 260))
@@ -92,32 +95,14 @@ class HoldDragServiceTest {
         ReflectionHelpers.setField(service, "controller", controller)
     }
 
-    private fun beginHorizontal(role: String, changeBeforeTimeout: Boolean = false) {
+    private fun loadLegacyGesture(trigger: Int = 3, quick: Boolean = true, rule: String = "DRAG") {
         source.cancel()
-        DragShareSettings.fromBundle(Bundle().apply {
-            putBoolean("quick_drag", true)
-            putInt("ui_style", DragShareSettings.STYLE_SIMPLE)
-        }).saveLocal(service)
+        val prefs = service.getSharedPreferences("drag_share_settings", 0)
+        prefs.edit().putBoolean("quick_drag", quick).putBoolean("hold_drag", false)
+            .putInt("content_capture_mode", 0).putInt("preview_trigger", trigger)
+            .putString("app_rules", "sample.app=$rule").apply()
         source = AccessibilityContentCaptureSource(service, controller, { true }, worker, screenshots)
         ReflectionHelpers.setField(service, "captureSource", source)
-        window.role = role
-        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
-        if (changeBeforeTimeout) {
-            service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
-                packageName = "next.app"
-            })
-        }
-        main.idleFor(250, TimeUnit.MILLISECONDS)
-        worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idle()
-        assertEquals(if (changeBeforeTimeout) 0 else 1, window.reads)
-        assertEquals(0, screenshots.count)
-        assertFalse(controller.hasGesture())
-    }
-
-    private fun pull(dx: Float = 30f, dy: Float = 0f) {
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f + dx, 200f + dy, 290L)
-        main.idle()
     }
 
     private fun cardClaimed() = PortalCardGuard.active(DragShareSettings.readLocal(service))
@@ -152,13 +137,13 @@ class HoldDragServiceTest {
     }
 
     @Test
-    fun horizontalModeLeavesPortalAloneUntilThePullAndRestoresItOnCancel() {
-        beginHorizontal("android.view.TextureView")
-        assertFalse(cardClaimed())
-        pull()
+    fun cancelledLegacyHorizontalGestureCannotKeepAPortalClaim() {
+        loadLegacyGesture()
+        press("android.view.TextureView")
         assertTrue(cardClaimed())
         source.cancel()
         assertFalse(cardClaimed())
+        assertTrue(screenshots.frame!!.isRecycled)
     }
 
     @Test
@@ -173,89 +158,110 @@ class HoldDragServiceTest {
         assertFalse(cardClaimed())
     }
 
-    private fun horizontalPayload(): CapturedContent {
+    @Test
+    fun legacyHorizontalPullCannotShowOrShareAnythingEarly() {
+        loadLegacyGesture()
+        press()
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 148f, 200f, 295L)
+        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+        assertEquals(0, screenshots.count)
+        liftAndCheck(HoldDiagnostics.Outcome.MOVED)
+    }
+
+    @Test
+    fun legacyHorizontalGestureNowShowsTheOriginalPictureAtExactlyThreeSeconds() {
+        loadLegacyGesture()
+        press("android.widget.ImageView")
+        main.idleFor(2749, TimeUnit.MILLISECONDS)
+        assertFalse(controller.hasGesture())
+        main.idleFor(1, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         val session = ReflectionHelpers.getField<Any>(controller, "session")
-        return ReflectionHelpers.getField(session, "payload")
-    }
-
-    @Test
-    fun horizontalPullSharesTextWithoutTakingAScreenshot() {
-        beginHorizontal("android.widget.TextView")
-        pull(-30f)
-        assertEquals("Original", horizontalPayload().text)
-        assertEquals(0, screenshots.count)
-    }
-
-    @Test
-    fun horizontalPullSharesTheTouchedPhotoEvenWhenItHasACaption() {
-        beginHorizontal("android.widget.ImageView")
-        pull()
-        val content = horizontalPayload()
-        assertEquals("image/png", content.mimeType())
-        assertEquals(1, screenshots.count)
+        val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
         assertSame(screenshots.frame, content.bitmap)
-    }
-
-    @Test
-    fun horizontalPullSharesOnlyOneBoundedVideoFrameAfterMovement() {
-        beginHorizontal("android.view.TextureView")
-        pull(-30f)
-        val content = horizontalPayload()
-        assertEquals("image/png", content.mimeType())
         assertEquals(1, screenshots.count)
-        assertSame(screenshots.frame, content.bitmap)
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
     }
 
     @Test
-    fun verticalMovementOverVideoNeverRequestsACapture() {
-        beginHorizontal("android.view.SurfaceView")
-        pull(0f, 16f)
-        pull()
-        assertFalse(controller.hasGesture())
-        assertEquals(0, screenshots.count)
+    fun allLegacyTriggersAndExtraAppGesturesShowOnceAndStayVisibleWhileCrossingTheCenter() {
+        for (trigger in 0..3) {
+            window.reads = 0
+            loadLegacyGesture(trigger, false, if (trigger % 2 == 0) "DRAG" else "EDGE")
+            press()
+            main.idleFor(2749, TimeUnit.MILLISECONDS)
+            assertFalse(controller.isActive())
+            main.idleFor(1, TimeUnit.MILLISECONDS)
+            assertTrue("old trigger $trigger", controller.isActive())
+            val metrics = service.resources.displayMetrics
+            val centerX = metrics.widthPixels / 2f
+            val centerY = metrics.heightPixels / 2f
+            source.onPointerEvent(MotionEvent.ACTION_MOVE, centerX, centerY, 3100L)
+            main.idle()
+            assertTrue(controller.isActive())
+            assertEquals(centerX, ReflectionHelpers.getField<Float>(controller, "lastX"))
+            assertEquals(centerY, ReflectionHelpers.getField<Float>(controller, "lastY"))
+            liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+            assertFalse(controller.hasGesture())
+            main.idleFor(200, TimeUnit.MILLISECONDS)
+        }
     }
 
     @Test
-    fun stationaryPressInHorizontalModeNeverTakesAFrame() {
-        beginHorizontal("android.view.SurfaceView")
+    fun aVerticalScrollStillDiscardsTheEarlyVideoCrop() {
+        loadLegacyGesture()
+        press("android.view.SurfaceView")
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, 216f, 280L)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 170f, 216f, 320L)
         main.idleFor(3000, TimeUnit.MILLISECONDS)
-        pull()
+        assertTrue(screenshots.frame!!.isRecycled)
         assertFalse(controller.hasGesture())
-        assertEquals(0, screenshots.count)
-    }
-
-    @Test
-    fun switchingAppsBeforeThePullNeverCapturesTheNextWindow() {
-        beginHorizontal("android.view.TextureView")
-        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
-            packageName = "next.app"
-        })
-        pull()
-        assertFalse(controller.hasGesture())
-        assertEquals(0, screenshots.count)
+        assertFalse(cardClaimed())
     }
 
     @Test
     fun switchingDuringTheInitialPressDoesNotInspectTheNewApp() {
-        beginHorizontal("android.view.TextureView", changeBeforeTimeout = true)
-        pull()
-        assertFalse(controller.hasGesture())
-        assertEquals(0, screenshots.count)
-    }
-
-    @Test
-    fun switchingAppsAfterThePullCancelsThePreviewBeforeDrop() {
-        beginHorizontal("android.view.TextureView")
-        pull()
-        assertTrue(controller.isActive())
-        assertTrue(cardClaimed())
+        loadLegacyGesture()
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
         service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
             packageName = "next.app"
         })
-        main.idle()
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        assertEquals(0, window.reads)
+        assertEquals(0, screenshots.count)
         assertFalse(controller.hasGesture())
         assertFalse(cardClaimed())
+    }
+
+    @Test
+    fun aDisabledApplicationIsNeverCropped() {
+        loadLegacyGesture(rule = "OFF")
+        window.role = "android.widget.ImageView"
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        assertEquals(0, screenshots.count)
+        assertFalse(controller.isActive())
+        assertFalse(cardClaimed())
+    }
+
+    @Test
+    fun switchingAfterTheFirstMoveCancelsTheVisibleVideoFrame() {
+        loadLegacyGesture()
+        press("android.view.TextureView")
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 141f, 210f, 3100L)
+        main.idle()
+        assertTrue(controller.isActive())
+        openMenu("other.app")
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
     }
 
     private fun press(role: String = "android.widget.TextView") {
@@ -369,7 +375,9 @@ class HoldDragServiceTest {
             val cases = listOf(
                 AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT to HoldDiagnostics.Outcome.IMAGE_INTERVAL,
                 AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS to HoldDiagnostics.Outcome.IMAGE_ACCESS,
-                AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW to HoldDiagnostics.Outcome.IMAGE_PROTECTED,
+                AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW to
+                    if (Build.VERSION.SDK_INT >= 34) HoldDiagnostics.Outcome.IMAGE_PROTECTED
+                    else HoldDiagnostics.Outcome.IMAGE,
                 AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR to HoldDiagnostics.Outcome.IMAGE,
             )
             for ((code, outcome) in cases) {
@@ -618,6 +626,222 @@ class HoldDragServiceTest {
         assertFalse(controller.hasGesture())
         assertEquals(1, window.reads)
         liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun surface(id: Int, type: Int, focused: Boolean = false): AccessibilityWindowInfo =
+        AccessibilityWindowInfo.obtain().also { info ->
+            Shadow.extract<ShadowAccessibilityWindowInfo>(info).apply {
+                setId(id)
+                setType(type)
+                setFocused(focused)
+                setActive(focused)
+            }
+        }
+
+    private fun announce(id: Int, pkg: String, vararg surfaces: AccessibilityWindowInfo) {
+        window.setWindows(surfaces.toList())
+        val event = AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        Shadow.extract<ShadowAccessibilityRecord>(event).setWindowId(id)
+        event.packageName = pkg
+        service.onAccessibilityEvent(event)
+        main.idle()
+        window.setWindows(emptyList())
+    }
+
+    @Test
+    fun aNamedImageMovesWithTheFingerAcrossTheCenterUntilTheRealUp() {
+        window.label = "读书会-扫码测试.png"
+        window.longClick = true
+        press("android.view.View")
+        openMenu("sample.app")
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        assertEquals(1, screenshots.count)
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        assertSame(screenshots.frame, ReflectionHelpers.getField<CapturedContent>(session, "payload").bitmap)
+        val middle = service.resources.displayMetrics.heightPixels / 2f
+        for ((i, y) in listOf(202f, 219f, middle, middle + 26f).withIndex()) {
+            source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, y, 3560L + i * 50)
+            main.idleFor(50, TimeUnit.MILLISECONDS)
+            assertTrue(controller.isActive())
+            assertEquals(y, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        }
+        assertEquals(1, window.reads)
+        assertTrue(cardClaimed())
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+        assertFalse(cardClaimed())
+        assertFalse(controller.hasGesture())
+    }
+
+    @Test
+    fun aNonFocusedSystemPopupOrImeOverTheOriginalAppKeepsTheDrag() {
+        val original = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        window.owner = original
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        for (type in listOf(AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+            AccessibilityWindowInfo.TYPE_SYSTEM, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)) {
+            // getWindows() supplies fresh instances. The service releases them after the event.
+            announce(18, "transient.ui", surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true), surface(18, type))
+            assertTrue("Window type $type", controller.isActive())
+            assertTrue(cardClaimed())
+        }
+        announce(18, "other.app", surface(16, AccessibilityWindowInfo.TYPE_APPLICATION),
+            surface(18, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun ourWindowWithoutAnIdNeedsEvidenceOfAPreviewAndAForegroundOriginal() {
+        val original = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        window.owner = original
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        val overlay = surface(91, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)
+        announce(-1, service.packageName, original, overlay)
+        assertTrue(controller.isActive())
+        announce(-1, service.packageName, surface(91, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY),
+            surface(20, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun anInterruptionOfFeedbackDoesNotReleaseAConfirmedPress() {
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        service.onInterrupt()
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 114f, 251f, 3500L)
+        main.idle()
+        assertTrue(controller.isActive())
+        assertEquals(251f, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+        assertFalse(controller.hasGesture())
+    }
+
+    @Test
+    fun anInputCancellationAfterThePreviewIsNotReportedAsSuccess() {
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_CANCEL, 105f, 215f, 3500L)
+        main.idle()
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+        assertEquals(HoldDiagnostics.Outcome.CANCELLED, HoldDiagnostics.recent.value?.outcome)
+    }
+
+    @Test
+    fun namedImageInTheDefaultModernWindowSurvivesTheRecordedDragSequence() {
+        DragShareSettings.defaults().saveLocal(service)
+        source.setDebugEnabled(false)
+        window.label = "午后读书会.png"
+        window.longClick = true
+        window.owner = surface(72, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        press("android.view.View")
+        openMenu("sample.app")
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        val preview = ReflectionHelpers.getField<ModernOverlayWindow>(controller, "modernPreviewWindow")
+        val layout = ReflectionHelpers.getField<android.view.WindowManager.LayoutParams>(controller, "previewParams")
+        assertTrue(preview.isShowing())
+        val y = layout.y
+        main.idleFor(575, TimeUnit.MILLISECONDS)
+        for ((index, delta) in listOf(2, 9, 24, 36, 56, 74, 96, 120).withIndex()) {
+            val time = 3575L + index * 40L
+            source.onPointerEvent(MotionEvent.ACTION_MOVE, 101f, 200f + delta, time)
+            main.idleFor(40, TimeUnit.MILLISECONDS)
+            if (index == 1) {
+                announce(86, "temporary.ime", surface(72, AccessibilityWindowInfo.TYPE_APPLICATION, true),
+                    surface(86, AccessibilityWindowInfo.TYPE_INPUT_METHOD))
+                service.onInterrupt()
+            }
+            if (index == 2) {
+                announce(-1, service.packageName, surface(72, AccessibilityWindowInfo.TYPE_APPLICATION, true),
+                    surface(87, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY))
+            }
+            assertTrue("move $index", controller.isActive() && preview.isShowing())
+            assertEquals(200f + delta, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        }
+        assertTrue(layout.y > y)
+        assertTrue(cardClaimed())
+        assertEquals(1, screenshots.count)
+        assertEquals(1, window.reads)
+        source.onPointerEvent(MotionEvent.ACTION_UP, 101f, 320f, 4580L)
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        assertFalse(controller.hasGesture())
+        assertFalse(preview.isShowing())
+        assertFalse(cardClaimed())
+    }
+
+    @Test
+    fun twoDistinctMovesInOneMillisecondKeepTheLatestPosition() {
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 108f, 240f, 3100L)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 113f, 265f, 3100L)
+        main.idle()
+        assertEquals(265f, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        assertTrue(controller.isActive())
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+    }
+
+    @Test
+    fun movingOutOfTheMenuHidesOnlyTheTargetsAndReEnteringWorks() {
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        val edge = service.resources.displayMetrics.heightPixels - 32f
+        for ((i, target) in listOf(edge, 220f, edge).withIndex()) {
+            source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, target, 3100L + i * 240)
+            main.idleFor(240, TimeUnit.MILLISECONDS)
+            assertEquals(target == edge, ReflectionHelpers.getField<Boolean>(controller, "menuShown"))
+            assertTrue(controller.isActive())
+            assertTrue(cardClaimed())
+        }
+        source.onPointerEvent(MotionEvent.ACTION_CANCEL, 100f, edge, 3950L)
+        main.idle()
+        assertFalse(controller.hasGesture())
+    }
+
+    @Test
+    fun onlyAHoveredTargetReceivesTheTextAtRelease() {
+        val clipboard = service.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.clearPrimaryClip()
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        val edge = service.resources.displayMetrics.heightPixels - 38f
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, edge, 3200L)
+        main.idleFor(300, TimeUnit.MILLISECONDS)
+        val items = ReflectionHelpers.getField<List<android.view.View>>(controller, "menuItems")
+        val copy = items.first { (it.tag as ShareTarget).isCopyTextToClipboard() }
+        val location = IntArray(2)
+        copy.getLocationOnScreen(location)
+        val x = location[0] + copy.width / 2f
+        val y = location[1] + copy.height / 2f
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, x, y, 3600L)
+        main.idle()
+        assertSame(copy.tag, ReflectionHelpers.getField<ShareTarget?>(controller, "selectedTarget"))
+        assertNull(clipboard.primaryClip)
+        source.onPointerEvent(MotionEvent.ACTION_UP, x, y, 3800L)
+        main.idle()
+        assertEquals("Original", clipboard.primaryClip?.getItemAt(0)?.text)
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+    }
+
+    @Test
+    fun anUpInsideTheEdgeWithoutAMoveThereCannotCreateTheMenu() {
+        press()
+        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, 250f, 3130L)
+        main.idle()
+        assertFalse(ReflectionHelpers.getField<Boolean>(controller, "menuShown"))
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        source.onPointerEvent(MotionEvent.ACTION_UP, 88f, service.resources.displayMetrics.heightPixels - 45f, 3190L)
+        main.idle()
+        assertTrue(ReflectionHelpers.getField<Boolean>(session, "cancelled"))
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
     }
 
     @Test

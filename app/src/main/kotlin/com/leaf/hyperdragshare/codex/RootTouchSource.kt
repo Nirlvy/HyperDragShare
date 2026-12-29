@@ -45,7 +45,7 @@ internal class RootTouchSource(private val context: Context, private val listene
 
     @Synchronized
     fun start() {
-        if (running) {
+        if (thread != null) {
             return
         }
         ready = false
@@ -63,17 +63,22 @@ internal class RootTouchSource(private val context: Context, private val listene
 
     @Synchronized
     fun stop() {
+        if (!running) return
         running = false
         ready = false
-        parser.cancel()
-        closeQuietly(inputStream)
-        inputStream = null
-        val currentProcess = process
+        thread?.interrupt()
+        // A Process pipe can hold its lock in read() until the writer dies. Never wait
+        // on that lock in screen-off, unbind or retry callbacks on the main thread.
+        val oldProcess = process
+        val oldInput = inputStream
         process = null
-        currentProcess?.destroy()
-        val currentThread = thread
-        thread = null
-        currentThread?.interrupt()
+        inputStream = null
+        if (oldProcess != null || oldInput != null) {
+            Thread({ release(oldProcess, oldInput) }, "drag-share-input-close").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     fun isReady(): Boolean = ready
@@ -95,12 +100,14 @@ internal class RootTouchSource(private val context: Context, private val listene
                 )
                 return
             }
+            if (!running) return
             val stream = openDevice(devicePath)
-            inputStream = stream
-            // The portal opens the device on the first long press, so the finger that started the
-            // drag is usually already down by now and its gesture has to be adopted.
-            parser.adoptInProgressGesture()
-            ready = true
+            synchronized(this) {
+                inputStream = stream
+                if (!running) return
+                parser.adoptInProgressGesture()
+                ready = true
+            }
             val metrics = currentDisplayMetrics()
             log(
                 "ready device=" + devicePath +
@@ -130,14 +137,21 @@ internal class RootTouchSource(private val context: Context, private val listene
                     null,
                 )
             }
-            parser.cancel()
-            ready = false
-            closeQuietly(inputStream)
-            inputStream = null
-            val currentProcess = process
-            process = null
-            currentProcess?.destroy()
-            running = false
+            try {
+                // Only the reader touches its parser, even during teardown.
+                parser.cancel()
+            } finally {
+                val resources = synchronized(this) {
+                    running = false
+                    ready = false
+                    (process to inputStream).also {
+                        process = null
+                        inputStream = null
+                        thread = null
+                    }
+                }
+                release(resources.first, resources.second)
+            }
         }
     }
 
@@ -175,6 +189,7 @@ internal class RootTouchSource(private val context: Context, private val listene
             return devicePath
         }
 
+        if (!running) return null
         log("touchscreen hidden from host process; retrying device discovery as root")
         try {
             devices = runRootTextCommand("cat /proc/bus/input/devices")
@@ -224,7 +239,7 @@ internal class RootTouchSource(private val context: Context, private val listene
                     "; retrying through root",
             )
             val rootProcess = ProcessBuilder("su", "-c", "exec cat " + devicePath).start()
-            process = rootProcess
+            trackProcess(rootProcess)
             DragShareLog.d(TAG, "opened input device through root cat path=" + devicePath)
             return rootProcess.inputStream
         }
@@ -276,7 +291,7 @@ internal class RootTouchSource(private val context: Context, private val listene
     }
 
     private fun onRawFrame(action: Int, rawX: Float, rawY: Float) {
-        if (rawMaxX <= 0 || rawMaxY <= 0) {
+        if (!running || rawMaxX <= 0 || rawMaxY <= 0) {
             return
         }
         val screenPoint = toScreenCoordinates(rawX, rawY)
@@ -326,18 +341,32 @@ internal class RootTouchSource(private val context: Context, private val listene
         return metrics
     }
 
+    private fun trackProcess(child: Process) {
+        synchronized(this) {
+            if (running) {
+                process = child
+                return
+            }
+        }
+        child.destroy()
+        throw IOException("Reader stopped")
+    }
+
     private fun runRootTextCommand(command: String): String {
-        val commandProcess = ProcessBuilder("su", "-c", command)
-            .redirectErrorStream(true)
-            .start()
-        val output: String = commandProcess.inputStream.use { stream ->
-            readText(stream)
+        if (!running) throw IOException("Reader stopped")
+        val child = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+        trackProcess(child)
+        return try {
+            val output = child.inputStream.use(::readText)
+            val exitCode = child.waitFor()
+            if (exitCode != 0) throw IOException("Command failed ($exitCode): $output")
+            output
+        } finally {
+            val owned = synchronized(this) {
+                (process === child).also { if (it) process = null }
+            }
+            if (owned) child.destroy()
         }
-        val exitCode = commandProcess.waitFor()
-        if (exitCode != 0) {
-            throw IOException("Command failed (" + exitCode + "): " + output)
-        }
-        return output
     }
 
     private fun readText(stream: InputStream): String {
@@ -352,15 +381,9 @@ internal class RootTouchSource(private val context: Context, private val listene
         return output.toString()
     }
 
-    private fun closeQuietly(stream: InputStream?) {
-        if (stream == null) {
-            return
-        }
-        try {
-            stream.close()
-        } catch (_: IOException) {
-            // Ignore shutdown races.
-        }
+    private fun release(child: Process?, stream: InputStream?) {
+        runCatching { child?.destroy() }
+        runCatching { stream?.close() }
     }
 
     companion object {

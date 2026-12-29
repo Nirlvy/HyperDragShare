@@ -398,7 +398,7 @@ internal class DragShareController(
             tryStartPreview(x, y)
             if (active) {
                 startBackgroundBlockerIfEnabled()
-                if (!portal && settings.holdDrag) {
+                if (!portal) {
                     // The last half-second of motion can position the preview, but cannot
                     // select a target that was not yet visible to the user.
                     session?.holdPreviewPoint = PointF(x, y)
@@ -523,12 +523,8 @@ internal class DragShareController(
         val rule = AppRule.resolve(settings, source)
         // Keep the host suppressed until UP, even if a per-app rule rejects this content.
         if (!rule.allows(waiting.payload.isImage())) return
-        // A held snapshot is confirmed before reaching the controller. Keep stricter app rules.
-        trigger = if (!portal && settings.usesDragOverride && rule != AppRule.EDGE &&
-            !(settings.holdDrag && rule == AppRule.DRAG)
-        ) {
-            DragShareSettings.PREVIEW_IMMEDIATE
-        } else rule.trigger(settings.previewTrigger)
+        // The service has already confirmed the three-second hold. Nothing else arms this preview.
+        trigger = if (portal) settings.previewTrigger else DragShareSettings.PREVIEW_IMMEDIATE
         waiting.ready = true
         if (trigger == DragShareSettings.PREVIEW_EDGE) refreshDisplayGeometry()
         val moved = waiting.moved
@@ -625,7 +621,7 @@ internal class DragShareController(
                 }
             }
             // Do not wait for package icon loading before attempting to stop the original scroll.
-            if (!portal && settings.usesDragOverride) startBackgroundBlockerIfEnabled()
+            if (!portal) startBackgroundBlockerIfEnabled()
             registerNearHandSensorIfNeeded()
             traceAccessibility("overlay added kind=" + payload.kind)
         } catch (error: Throwable) {
@@ -674,7 +670,7 @@ internal class DragShareController(
             "preview shown kind=" + payload.kind +
                 " targets=" + shareTargets.size +
                 " style=" + settings.uiStyle +
-                " blockBackground=" + (settings.blockBackgroundScroll || settings.usesDragOverride) +
+                " blockBackground=" + (settings.blockBackgroundScroll || !portal) +
                 " chars=" + (payload.text?.length ?: 0) +
                 " image=" + describeBitmap(payload),
         )
@@ -1222,7 +1218,7 @@ internal class DragShareController(
             if (portal && source != "root") refreshFallbackTimeout()
             tryStartPreview(x, y)
         }
-        if (active && trigger == DragShareSettings.PREVIEW_EDGE &&
+        if (portal && active && trigger == DragShareSettings.PREVIEW_EDGE &&
             (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) &&
             EdgeGesture.inCenter(x, y, screenWidth, screenHeight)
         ) {
@@ -1241,8 +1237,17 @@ internal class DragShareController(
                 val dx = x - previewPoint.x
                 val dy = y - previewPoint.y
                 val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-                if (dx * dx + dy * dy <= slop * slop) return
+                if (dx * dx + dy * dy <= slop * slop) {
+                    // Follow even a slight movement. Only arm a drop after an intentional drag.
+                    lastX = x
+                    lastY = y
+                    updatePreviewPosition(x, y)
+                    return
+                }
                 session?.holdPreviewPoint = null
+                // The hold and post-preview motion already establish intent. Starting near
+                // an edge must not require a second displacement towards that same edge.
+                simpleMenuActivationQualified = true
             }
         }
         recordPointer(action, source)
@@ -1253,7 +1258,7 @@ internal class DragShareController(
         ) {
             startBackgroundBlockerIfEnabled()
         }
-        if (eventTime == lastHandledEventTime && action == lastHandledAction &&
+        if (eventTime == lastHandledEventTime && action == lastHandledAction && x == lastX && y == lastY &&
             eventTime != 0L && eventTime > lastObservedEventTime - DUPLICATE_EVENT_WINDOW_MS
         ) {
             return
@@ -1266,6 +1271,14 @@ internal class DragShareController(
         if (action == MotionEvent.ACTION_CANCEL) {
             log("gesture cancelled source=" + source)
             cancelGestureOnMain()
+            return
+        }
+        if (action == MotionEvent.ACTION_UP && !portal) {
+            // A final UP can clear a highlight, but must never open a menu or pick a new target.
+            val highlighted = selectedTarget
+            if (menuShown) updateSelectedTarget(x, y)
+            val confirmed = menuShown && highlighted != null && selectedTarget === highlighted
+            finishGestureOnMain(confirmed, beforeFinish)
             return
         }
         handlePointerOnMain(x, y)
@@ -2625,7 +2638,7 @@ internal class DragShareController(
     private fun isModernStyle(): Boolean = settings.uiStyle == DragShareSettings.STYLE_MODERN
 
     private fun startBackgroundBlockerIfEnabled() {
-        if ((!settings.blockBackgroundScroll && !settings.usesDragOverride) || backgroundBlockAttempted) {
+        if ((portal && !settings.blockBackgroundScroll) || backgroundBlockAttempted) {
             return
         }
         backgroundBlockAttempted = true

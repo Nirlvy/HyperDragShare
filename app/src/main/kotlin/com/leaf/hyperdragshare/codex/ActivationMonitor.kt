@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,19 +65,27 @@ internal data class ActivationSnapshot(
     val accessibilityMode: Boolean = false,
     val checks: List<ActivationCheck> = emptyList(),
     val serviceEnabled: Boolean? = null,
+    val serviceChecked: Boolean = false,
+    val serviceConnected: Boolean = false,
 ) {
     // The permission probe has already finished. A reader opening, receiving its first
     // DOWN or stopping only changes these rows; it must never start a new root probe.
     fun withInput(input: AccessibilityRuntimeStatus.Input): ActivationSnapshot {
-        val enabled = serviceEnabled ?: return this
-        if (!accessibilityMode) return this
+        if (!accessibilityMode || (serviceEnabled == null && !serviceChecked)) return this
+        val granted = level != ActivationLevel.Inactive
         val ready = input.connected && input.listening && input.receivedDown
         return copy(
-            level = if (enabled && ready) ActivationLevel.Active else ActivationLevel.Partial,
+            serviceConnected = input.connected,
+            level = when {
+                !granted -> ActivationLevel.Inactive
+                serviceEnabled == true && ready -> ActivationLevel.Active
+                else -> ActivationLevel.Partial
+            },
             checks = activationChecks(
                 accessibilityMode = true,
-                rootGranted = true,
-                serviceEnabled = enabled,
+                rootGranted = granted,
+                serviceEnabled = serviceEnabled,
+                serviceChecked = true,
                 serviceConnected = input.connected,
                 rootInputReady = ready,
                 rootListening = input.listening,
@@ -113,6 +122,7 @@ internal fun activationChecks(
     portalInjection: PortalInjectionState? = null,
     portalRootGranted: Boolean? = null,
     serviceEnabled: Boolean? = null,
+    serviceChecked: Boolean = false,
     serviceConnected: Boolean? = null,
     rootInputReady: Boolean? = null,
     rootListening: Boolean = false,
@@ -131,7 +141,11 @@ internal fun activationChecks(
     return buildList {
         add(check("Root 权限", rootGranted, "已授权", "未授权"))
         if (accessibilityMode) {
-            add(check("无障碍服务", serviceEnabled, "已启用", "未启用"))
+            if (serviceChecked && serviceEnabled == null) {
+                add(ActivationCheck("无障碍开关", "系统未提供状态"))
+            } else {
+                add(check("无障碍开关", serviceEnabled, "已开启", "已关闭"))
+            }
             add(check("无障碍连接", serviceConnected, "已连接", "未连接"))
             if (rootListening && rootInputReady == false) {
                 add(ActivationCheck("Root 输入", "等待触摸，请轻点屏幕"))
@@ -209,12 +223,22 @@ internal fun portalInjectionState(
 internal object ActivationMonitor {
     private val mutableSnapshot = MutableStateFlow(ActivationSnapshot())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private data class ServiceSwitch(val enabled: Boolean?)
+    private val serviceSwitch = MutableStateFlow<ServiceSwitch?>(null)
     val snapshot: StateFlow<ActivationSnapshot> =
-        combine(mutableSnapshot, AccessibilityRuntimeStatus.input) { status, input ->
-            status.withInput(input)
+        combine(mutableSnapshot, AccessibilityRuntimeStatus.input, serviceSwitch) { status, input, toggle ->
+            if (status.accessibilityMode && status.level != ActivationLevel.Checking && toggle != null) {
+                status.copy(serviceEnabled = toggle.enabled, serviceChecked = true).withInput(input)
+            } else status
         }.stateIn(scope, SharingStarted.Eagerly, mutableSnapshot.value)
     private var detection: Job? = null
     private var detectedMode: Boolean? = null
+
+    suspend fun observeServiceSwitch(context: Context) {
+        AccessibilityRuntimeStatus.observeServiceSwitch(context.applicationContext).collect {
+            serviceSwitch.value = ServiceSwitch(it)
+        }
+    }
 
     private val restarting = MutableStateFlow(false)
     val portalRestarting = restarting.asStateFlow()
@@ -348,19 +372,14 @@ internal object ActivationMonitor {
             )
         }
         val probeMs = SystemClock.elapsedRealtime() - startedAt
+        if (accessibilityMode) {
+            // The switch is observed separately. A failed root probe must not hide a disabled service.
+            publish(if (rootGranted) ActivationLevel.Partial else ActivationLevel.Inactive, rootGranted)
+            return
+        }
         if (!rootGranted) {
             publish(ActivationLevel.Inactive, rootGranted = false)
             DragShareLog.i(LOG_TAG, "activation stopped at the root probe after ${probeMs}ms")
-            return
-        }
-        if (accessibilityMode) {
-            val serviceEnabled = withContext(Dispatchers.IO) {
-                AccessibilityRuntimeStatus.isServiceEnabled(context)
-            }
-            mutableSnapshot.value = ActivationSnapshot(
-                accessibilityMode = true,
-                serviceEnabled = serviceEnabled,
-            )
             return
         }
 
@@ -599,6 +618,16 @@ internal fun rememberActivationSnapshot(
 
     LaunchedEffect(accessibilityMode) {
         ActivationMonitor.detect(context, accessibilityMode)
+    }
+    LaunchedEffect(lifecycleOwner, accessibilityMode) {
+        if (!accessibilityMode) return@LaunchedEffect
+        if (lifecycleOwner == null) {
+            ActivationMonitor.observeServiceSwitch(context)
+        } else {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                ActivationMonitor.observeServiceSwitch(context)
+            }
+        }
     }
     DisposableEffect(lifecycleOwner, accessibilityMode) {
         if (lifecycleOwner == null) {

@@ -12,47 +12,36 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [35])
 class DragModeTest {
     private val app = RuntimeEnvironment.getApplication()
-    private val choices = listOf(DragMode.EDGE, DragMode.HORIZONTAL, DragMode.HOLD)
     private fun prefs(block: Bundle.() -> Unit) = DragShareSettings.fromBundle(Bundle().apply(block))
 
     @Test
-    fun freshInstallHasThreeChoicesAndNoExtraAccessOrDebuggingEnabled() {
-        val defaults = DragShareSettings.defaults()
-        assertEquals(DragMode.EDGE, DragMode.current(defaults))
-        assertTrue(defaults.isPortalCaptureMode())
-        assertFalse(defaults.debugEnabled)
-        assertTrue(defaults.compactMenu)
-        for (mode in choices) {
-            val selection = defaults.withDragMode(mode)
-            assertEquals(mode, DragMode.current(selection))
-            assertEquals(choices, mode.choices())
-            assertEquals(mode != DragMode.EDGE, selection.isAccessibilityCaptureMode())
-            assertFalse(selection.holdDrag && selection.quickDrag)
-            assertFalse(selection.debugEnabled)
-        }
-    }
-
-    @Test
-    fun legacyTriggersSurviveSavingAndLeaveTheListAfterAnExplicitChange() {
-        val expected = listOf(DragMode.IMMEDIATE, DragMode.MOVE, DragMode.TOWARD)
-        for ((trigger, legacy) in expected.withIndex()) {
-            val old = prefs { putInt("preview_trigger", trigger) }
-            old.saveLocal(app)
+    fun everyStoredGestureMigratesWithoutWaitingForASettingsEdit() {
+        val prefs = app.getSharedPreferences("drag_share_settings", android.content.Context.MODE_PRIVATE)
+        for (trigger in -1..4) for (quick in listOf(false, true)) for (hold in listOf(false, true)) {
+            prefs.edit().clear().putInt("content_capture_mode", 0)
+                .putInt("preview_trigger", trigger).putBoolean("quick_drag", quick)
+                .putBoolean("hold_drag", hold).apply()
             val current = DragShareSettings.readLocal(app)
-            assertEquals(legacy, DragMode.current(current))
-            assertSame(current, current.withDragMode(legacy))
-            assertEquals(choices + legacy, legacy.choices())
-            val horizontal = current.withDragMode(DragMode.HORIZONTAL)
-            assertEquals(choices, DragMode.current(horizontal).choices())
-            assertThrows(IllegalArgumentException::class.java) { horizontal.withDragMode(legacy) }
-            val edge = horizontal.withDragMode(DragMode.EDGE)
-            assertEquals(DragMode.EDGE, DragMode.current(edge))
-            assertTrue(edge.isPortalCaptureMode())
+            val provider = current.toPortalBundle()
+            assertTrue(current.isAccessibilityCaptureMode())
+            assertEquals(DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY, provider.getInt("content_capture_mode"))
+            assertTrue(provider.getBoolean("hold_drag"))
+            assertFalse(provider.getBoolean("quick_drag"))
+            assertEquals(DragShareSettings.PREVIEW_IMMEDIATE, provider.getInt("preview_trigger"))
         }
     }
 
     @Test
-    fun switchingGesturesPreservesSourcePauseAppRulesTimingAndMenuPreferences() {
+    fun disabledContentDoesNotSuggestAnUnavailableGesture() {
+        val disabled = prefs {
+            putBoolean("image_sharing_enabled", false)
+            putBoolean("text_sharing_enabled", false)
+        }
+        assertTrue(holdInstructions(disabled).contains("已关闭"))
+    }
+
+    @Test
+    fun migrationPreservesPauseContentRulesAndMenuPreferences() {
         val original = prefs {
             putInt("content_capture_mode", DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY)
             putInt("accessibility_long_press_timeout_millis", 600)
@@ -64,27 +53,23 @@ class DragModeTest {
             putString("pinned_text", "example.app/Share")
             putLong("pause_until_millis", System.currentTimeMillis() + 60_000)
         }
-        var changed = original
-        for (mode in listOf(DragMode.HOLD, DragMode.HORIZONTAL, DragMode.EDGE)) {
-            changed = changed.withDragMode(mode)
-            changed.saveLocal(app)
-            changed = DragShareSettings.readLocal(app)
-            assertTrue(changed.isAccessibilityCaptureMode())
-            assertEquals(original.pauseUntilMillis, changed.pauseUntilMillis)
-            assertEquals(original.rules, changed.rules)
-            assertEquals(original.previewDistanceDp, changed.previewDistanceDp)
-            assertEquals(listOf("example.app/Share"), changed.pinnedFor(false))
-            assertFalse(changed.imageSharingEnabled)
-            assertFalse(changed.compactMenu)
-            assertFalse(changed.isTargetVisible(DropTools.QR))
-            assertEquals(mode, DragMode.current(changed))
-        }
-        assertEquals(600, changed.resolveAccessibilityLongPressTimeoutMillis(500))
+        original.saveLocal(app)
+        val changed = DragShareSettings.readLocal(app)
+        assertEquals(mapOf("example.app" to AppRule.OFF), changed.rules)
+        assertTrue(changed.isAccessibilityCaptureMode())
+        assertEquals(original.pauseUntilMillis, changed.pauseUntilMillis)
+        assertEquals(original.rules, changed.rules)
+        assertEquals(original.previewDistanceDp, changed.previewDistanceDp)
+        assertEquals(listOf("example.app/Share"), changed.pinnedFor(false))
+        assertFalse(changed.imageSharingEnabled)
+        assertFalse(changed.compactMenu)
+        assertFalse(changed.isTargetVisible(DropTools.QR))
+        assertEquals(600, changed.accessibilityLongPressTimeoutMillis)
     }
 
     @Test
     fun instructionsFollowTheActualMenuEdge() {
-        fun hint(style: Int, edge: Int) = DragMode.EDGE.hint(prefs {
+        fun hint(style: Int, edge: Int) = holdInstructions(prefs {
             putInt("ui_style", style)
             putInt("simple_menu_position", edge)
         })
@@ -97,13 +82,15 @@ class DragModeTest {
     }
 
     @Test
-    fun existingAppOverridesRetainTheirOwnMeaningWithoutOfferingThemToNewApps() {
-        val common = listOf(AppRule.INHERIT, AppRule.OFF, AppRule.TEXT, AppRule.IMAGE)
-        for (rule in common) assertEquals(common, rule.choices())
-        for (rule in listOf(AppRule.DRAG, AppRule.EDGE)) {
-            assertTrue(rule in rule.choices())
-            assertTrue(rule.displayTitle().contains("旧版"))
-            assertEquals(common.toSet() + rule, rule.choices().toSet())
+    fun obsoleteGestureRulesAreInheritedAndNeverOffered() {
+        assertEquals(listOf(AppRule.INHERIT, AppRule.OFF, AppRule.TEXT, AppRule.IMAGE), AppRule.entries)
+        val before = prefs {
+            putString("app_rules", "a=EDGE\nb=DRAG\nc=OFF\nd=TEXT\ne=IMAGE")
         }
+        val kept = mapOf("c" to AppRule.OFF, "d" to AppRule.TEXT, "e" to AppRule.IMAGE)
+        assertEquals(kept, before.rules)
+        assertEquals(AppRule.encode(kept), before.toBundle().getString("app_rules"))
+        before.saveLocal(app)
+        assertEquals(kept, DragShareSettings.readLocal(app).rules)
     }
 }

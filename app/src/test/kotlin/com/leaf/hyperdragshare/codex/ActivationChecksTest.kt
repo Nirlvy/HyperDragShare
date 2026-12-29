@@ -35,7 +35,7 @@ class ActivationChecksTest {
     fun accessibilityChecksKeepTheDocumentedSourceOrder() {
         val titles = activationChecks(accessibilityMode = true).map { it.title }
         assertEquals(
-            listOf("Root 权限", "无障碍服务", "无障碍连接", "Root 输入", "内容获取方式", "模块版本"),
+            listOf("Root 权限", "无障碍开关", "无障碍连接", "Root 输入", "内容获取方式", "模块版本"),
             titles,
         )
     }

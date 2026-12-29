@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 @Config(manifest = Config.NONE, sdk = [35])
 class HoldMediaRegionTest {
     @Test
-    fun bothDirectGesturesPreferMediaToAnEnclosingDescriptionAndEdgeKeepsItsBehavior() {
+    fun mediaWinsOverTheEnclosingDescriptionEvenAfterAnUpgrade() {
         val post = node(Rect(8, 80, 350, 500), "android.view.ViewGroup", text = "Post caption", leaf = false)
         for (type in listOf(
             "android.widget.ImageView", "android.widget.VideoView", "android.view.TextureView", "android.view.SurfaceView",
@@ -23,8 +23,7 @@ class HoldMediaRegionTest {
             val description = "A caption for this item"
             val media = node(mediaBounds, type, description = description)
             val nodes = listOf(post, media)
-            val oldText = if (type.endsWith("ImageView")) post.text else description
-            assertEquals(oldText, select(nodes, settings(hold = false))?.candidate?.text)
+            assertMedia(mediaBounds, select(nodes, settings(hold = false)))
             assertMedia(mediaBounds, select(nodes, settings(hold = false, quick = true)))
             assertMedia(mediaBounds, select(nodes))
         }
@@ -41,6 +40,40 @@ class HoldMediaRegionTest {
         }
         val card = node(mediaBounds, "androidx.cardview.widget.CardView", description = "Video: Lake view", leaf = false)
         assertMedia(mediaBounds, select(listOf(post, card)))
+    }
+
+    @Test
+    fun aLargeSelfDrawnPictureWithAFilenameLabelIsSharedAsPixels() {
+        for (name in listOf("午后读书会-识图扫码测试.png", "封面 (2).JPEG", "IMG_0234.heic", "Card.WebP")) {
+            assertMedia(mediaBounds, select(listOf(node(mediaBounds, description = name))))
+            assertMedia(mediaBounds, select(listOf(node(mediaBounds, text = name, longClickable = true))))
+            val tile = node(mediaBounds, "android.view.ViewGroup", description = name, leaf = false)
+            val caption = node(Rect(100, 180, 280, 220), "android.widget.TextView", text = "Caption")
+            assertEquals("Caption", select(listOf(tile, caption))?.candidate?.text)
+        }
+    }
+
+    @Test
+    fun filenamesInOrdinaryRowsAndLinksAreStillText() {
+        for (item in listOf(
+            node(mediaBounds, "android.widget.TextView", text = "cover.png", longClickable = true),
+            node(Rect(0, 170, 300, 228), text = "cover.png", longClickable = true),
+            node(mediaBounds, text = "cover.png"),
+            node(mediaBounds, text = "https://example.org/note.jpg", longClickable = true),
+            node(mediaBounds, text = "first line\ncover.png", longClickable = true),
+            node(mediaBounds, text = "cover.png.txt", longClickable = true),
+        )) {
+            assertEquals(item.text, select(listOf(item))?.candidate?.text)
+        }
+    }
+
+    @Test
+    fun filenameHeuristicHonorsBoundsProtectionAndSharingSettings() {
+        val tile = node(mediaBounds, description = "Card.png")
+        val editor = node(Rect(260, 170, 330, 212), "android.widget.EditText", editable = true)
+        assertNull(select(listOf(tile, editor))?.candidate)
+        assertNull(select(listOf(node(mediaBounds, description = "Card.png", password = true)))?.candidate)
+        assertFalse(select(listOf(node(Rect(0, 0, 360, 720), description = "Card.png")))?.isImage() == true)
     }
 
     @Test

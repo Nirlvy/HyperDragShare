@@ -1,9 +1,6 @@
 # HyperDragShare 完整实现说明
 
-本文记录 HyperDragShare `1.9.11`（`versionCode 96`）的当前完整实现、关键兼容性选择和已验证
-设备参数。传送门识别长按文字或图片后，默认拖至菜单边缘稍停时显示预览。同一根手指
-无需抬起即可继续拖动；简洁和现代样式可按设置出现在上、下、左、右或近手侧，流光样式在底部显示横向分享菜单，环形样式可从左右边缘展开半圆
-菜单；停留在可滚动热区时自动滚动；松手落在目标上时直接分享。
+本文记录 HyperDragShare `1.9.12`（`versionCode 97`）的输入、内容识别、菜单与分享流程。按住 3 秒后显示预览，用同一根手指拖到已高亮的目标，松手才执行。简洁和现代样式支持上、下、左、右或近手侧，流光从底部展开，环形可从左右侧展开。旧传送门取词和多手势实现可查阅 [1.9.11 时的说明](https://github.com/Nirlvy/HyperDragShare/blob/v1.9.11/docs/IMPLEMENTATION.md)。
 
 ## 1. 运行边界
 
@@ -27,184 +24,35 @@ Application Extension Service；部分 HyperOS 版本会因此连带强停其他
 
 ## 2. 总体数据流
 
-设置页的“内容获取方式”默认是“传送门”，并在模块 SharedPreferences 中以
-`content_capture_mode` 保存。设置保存后会通知
-`content://com.nirlvy.hyperdragshare.share/settings`：传送门进程收到无障碍模式时会取消会话并停止
-Root/MIUI 输入源；已连接的无障碍服务收到无障碍模式时才启动自己的 Root 输入运行时。两边都在
-创建会话前再次校验模式，因此任何时刻只有一个来源可以创建 DragShare 会话。
+1. 系统绑定 `DragShareAccessibilityService`。设备解锁且屏幕亮起时，在模块进程启动 `RootTouchSource`。无障碍负责选择内容，Root evdev 负责旁路读取这一根手指从 DOWN 到 UP 的事件。
+2. `AccessibilityContentCaptureSource` 将坐标送给 `LongPressGestureDetector`。在一次稳定按压期间，后台线程按起始坐标取样。取得有效内容后，上报当前手势已接管的标记。按满 3 秒才允许挂窗和开始拖动。
+3. `DragShareController` 管理预览、菜单和落点。移动离开菜单可以收起菜单，预览保持跟手。仅有真实 UP 且仍命中先前高亮的目标时才执行操作。
+4. 文字可直接使用，图像经 `ImageStagingClient` 暂存为受限 URI。外部分享通过 `ShareLauncher` 构造显式 Intent。内部工具、暂存区和“更多”按用户的落点单独处理。
 
-```text
-传送门长按识别
-    |
-    +-- startPickTextTask / startPickImageTask
-    |       |
-    |       +-- PortalContentCaptureSource.capture() -> CapturedContent
-    |       +-- DragShareController.show(...) -> 等待位移达标 -> 预览悬浮窗
-    |
-    +-- RootTouchSource 从 /dev/input/event* 持续旁路读取同一物理触摸
-            |
-            +-- 原始 ABS 坐标 -> 屏幕坐标 -> 主线程
-                    |
-                    +-- 可选 cancelCurrentTouch/pilfer -> 原页面 ACTION_CANCEL
-                    +-- updateViewLayout() 更新预览位置
-                    +-- 底部阈值 -> 简洁/流光菜单
-                    +-- 左右边缘热区 -> 半圆菜单或自动滚动
-                    +-- 真实 ACTION_UP -> 命中目标并 ACTION_SEND
-```
+Android 14 起，服务的 [onMotionEvent](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onMotionEvent(android.view.MotionEvent)) 会占用监听来源的输入事件。[TouchInteractionController](https://developer.android.com/reference/android/accessibilityservice/TouchInteractionController) 将触摸交给应用后停止跟踪本次交互。为保留原应用的正常触摸和持续跟手，当前实现仍要求 HyperDragShare 获得 Root。LSPosed 只影响传送门浮卡去重。
 
-主要文件职责：
+## 3. 传送门浮卡去重
 
-| 文件 | 职责 |
+- `PortalHooks` 仅在传送门安装三个 API 102 拦截器。在 `Instrumentation.callApplicationOnCreate` 后取得 Application，以 `TextContentExtensionService.onCreate` 补充晚加载路径。异步上报模块版本和进程号。主进程观察设置通知，不保留服务实例。新增逻辑不注册触摸监听、不探测传送门 Root、不处理传送门的取消信号。
+- `BaseFloatView.addToWindow` 前经受限 Provider 调用 `is_drag_content_claimed`，只有返回 true 才跳过本次浮卡。查询失败、没有接管时均继续原调用。已显示的卡片、应用自己的菜单和系统选区不在处理范围内。
+- `PortalCardGuard` 在模块进程只保存来源对象标记、手势号与接管时间。取得内容后登记，出窗时可续期。按下新一轮、取消、释放、服务退出或超时使旧标记失效。每次登记有效期上限 6 秒，暂停期间始终放行。查询不包含图文和触点。
+- 只有框架已确认作用域包含传送门时才提供手动重启入口。普通激活检查不启动或停止传送门。更新后若宿主仍加载旧代码，可以手动重启一次。
+
+## 4. 长按、跟手与取消
+
+| 阶段 | 处理 |
 | --- | --- |
-| `DragShareModule.kt` | libxposed API 102 入口，限制注入包并保证每个进程只安装一次 Hook |
-| `PortalPackage.kt` | 唯一的 `PORTAL_PACKAGE` 常量，模块进程与 Hook 侧共用 |
-| `PortalHooks.kt` | 传送门 Hook、生命周期、输入源仲裁、取消信号处理和延迟重放 |
-| `PortalReflect.kt` | 替代 `XposedHelpers` 的最小反射层：沿父类查找字段/方法，按实参形状缓存 |
-| `XposedServiceStatus.kt` | 唯一持有 libxposed service binder 的类：框架标识、模块作用域和已注入版本 |
-| `RootTouchSource.kt`、`EvdevTouchParser.kt` | evdev 发现、解析、稳定主触点和 DOWN/MOVE/UP/CANCEL |
-| `MiuiMotionSource.kt` | MIUI MotionEvent 回退通道 |
-| `CapturedContent.kt`、`OverlayWindowPolicy.kt` | 来源无关的文字/图片模型和窗口类型策略 |
-| `DragShareController.kt` | 会话状态、悬浮窗、菜单、落点与分享调度；不依赖 Xposed |
-| `PortalGlowView.kt` | 流光样式全屏光效、向下进度和托盘展开动画 |
-| `CircleMenuOverlayView.kt` | MCP 环形样式的左右边缘光、贴边半圆和进入动画 |
-| `CircleMenuGeometry.kt` | 左右菜单的边缘命中、半圆锚点和圆周布局纯逻辑 |
-| `ModernOverlayViews.kt`、`ModernOverlayWindow.kt`、`ModernPreviewSizer.kt` | 现代样式的 Compose 内容、Android 公共局部背景模糊窗口和可测的自适应正方形预览尺寸 |
-| `DragShareSettings.kt` | 设置默认值、范围校验、本地存储、目标可见性/排序和跨进程配置读取 |
-| `DragShareLog.kt`、`DragShareDiagnostics.kt` | 统一日志等级/落盘、文件导出和调试运行环境与输入节点诊断 |
-| `BackgroundTouchBlocker.kt` | 可选取消原前台窗口的触摸流，失败时回退为旁路观察 |
-| `SettingsScreen.kt` | Miuix 设置页面 |
-| `ModuleActivation.kt` | Root 探测和当前版本传送门注入握手 |
-| `ActivationMonitor.kt` | 进程级激活检测：框架 binder 优先、握手兜底，输出检测项与状态卡 |
-| `PortalContentCaptureSource.kt` | 唯一读取传送门私有字段、Bitmap 和初始触点的适配层 |
-| `DragShareAccessibilityService.kt`、`AccessibilityContentCaptureSource.kt` | 无障碍生命周期、Root 长按协调和来源隔离 |
-| `AccessibilityBlacklist.kt` | 动态内置排除（当前桌面、默认输入法）和用户应用黑名单判定 |
-| `LongPressGestureDetector.kt`、`AccessibilityNodeClassifier.kt`、`AccessibilityCandidateSelector.kt` | 可单测的长按、节点分类和触点选择 |
-| `AccessibilityScreenshotter.kt`、`RootScreenshotter.kt`、`ScreenshotRectMapper.kt` | API 30+ 无障碍区域截图及 API 28/29 Root 回退 |
-| `ShareTargetRepository.kt` | 查询可分享 Activity，并注入复制、保存和文本分词内置动作 |
-| `BitmapEncoder.kt` | 将 Bitmap 无损编码为 PNG |
-| `ImageStagingClient.kt` | 从传送门进程调用模块 Provider |
-| `ShareImageProvider.kt` | 模块 UID 下暂存图片并提供 content URI |
-| `SharedImagePublisher.kt` | 落点确定后才把暂存图片镜像到共享 MediaStore 集合并按保留期清理 |
-| `SharedImageCleanupJob.kt` | 调度任务：保留期到点就删掉已发布的共享副本，不必等下一次暂存 |
-| `ShareLauncher.kt` | 构造并启动显式 ACTION_SEND，必要时改用私有 URI 重试 |
-| `ShareOutcomeProbe.kt` | 调试等级下用 root `dumpsys` 复核目标是否真的进入前台 |
-| `LocalImageSaver.kt` | 将图片保存到系统 Pictures 集合并生成时间文件名 |
+| 按下 | 根据当前屏幕状态、暂停截止时间、横屏偏好与输入状态决定是否开始。记录手势号、起始时间、坐标和窗口变化序号。 |
+| 约 250 ms | 手指稳定时按原坐标选择文字或局部媒体。首个内容须在 750 ms 内锁定。未锁定时滚动、窗口切换或超时都会使采样作废。 |
+| 2.5 秒以前 | 移动超出 10 dp 即取消。已锁定内容只留在内存中，不挂窗、识字、暂存 PNG、查询分享目标或尝试阻止背景滑动。 |
+| 最后 500 ms | 只有已锁定的内容允许提前起拖。沿用原内容，记住最新触点。 |
+| 满 3 秒 | 再检查输入、应用规则、黑名单和内容开关。通过后才显示预览。按住时已发生的位移只用于定位小窗。 |
+| 出窗后继续移动 | 预览跟随移动。越过系统触摸容差后才允许选择目标。进入相应菜单区域时展开，移回中央可收起，仍能重新选。 |
+| 松手 | 限于已经高亮且抬手仍命中的目标。松手不能创建预览、展开菜单或换目标。未命中时取消。 |
 
-## 3. 传送门 Hook 与内容抓取
+`HoldOrigin` 用手势号、原应用和原窗口编号限制内容生命周期。同应用临时菜单不能替换已锁定的内容。原窗口被移除、前台应用切换、换指、多指、丢帧、暂停、锁屏或服务断开会取消。部分系统只上报无障碍反馈中断，已出窗的拖动等真实输入结束。窗口判定见第 11 节。
 
-入口 `DragShareModule.onPackageLoaded()` 只接受 `com.miui.contentextension`，然后由
-`PortalHooks.install(this, param.defaultClassLoader)` 安装以下 Hook。该回调发生在默认
-ClassLoader 就绪之后、`AppComponentFactory` 与 Application 创建之前，因此仍来得及 Hook
-`Instrumentation.callApplicationOnCreate`：
-
-1. `TextContentExtensionService.onCreate()`：先向模块 Provider 上报当前 Hook 的
-   `BuildConfig.VERSION_CODE`，注册设置 observer；只有当前模式为传送门时才创建控制器、启动
-   MIUI/Root 输入线程，并从服务的 `mCallback` 补充发现真实回调类。
-2. `onDestroy()`：停止两个输入源、销毁控制器并立即移除悬浮窗。
-3. `startPickTextTask()` / `startPickImageTask()`：传送门确认长按内容时，先预约原浮窗抑制，
-   再记录内容和长按起点。预约态覆盖从回调线程切回主线程的短暂间隙。
-4. `BaseFloatView.addToWindow()`：暂停、预约、等待拖动和预览显示期间都阻止传送门自己的悬浮卡片显示。
-   无障碍模式下，传送门的拖动控制器已停止。已注入的传送门在这个拦截点通过受限的 `is_drag_content_claimed` 查询模块，返回值只有一个布尔值。查询失败、无有效内容、已暂停或授权过期均按原行为显示。
-   `PortalCardGuard` 不保存内容、触点或来源包名。三秒手势锁定原内容后、其他手势建立有效会话后才声明接管。记录绑定输入源令牌和手势编号。抬手、取消、切换应用或停止服务时清除，有效期最多 6 秒，开始拖动时可续期。已经显示的浮卡无法撤回，抬手前跳过的卡片也不重放。其他应用自己的长按菜单不在这个拦截点内。
-   否则宿主会在 `showMainFloat()` 中把全屏 `mMainBg` 设为 `0.3f`，给所有拖拽样式额外叠一层
-   不受模块外观设置控制的半透明遮罩。
-5. 回调 `onContentReceived()`：提取传送门返回的 `MotionEvent` 和
-   `observe_control_event`，并过滤会误终止拖拽的控制消息。
-6. `cancelTask()`：无可靠 root 输入时沿用宿主取消；root 拖拽活动时暂存并阻止原调用，
-   等真实 UP 后再回放原方法。
-
-`PortalContentCaptureSource.capture()` 先读取传送门静态字段 `sIsTextMode` 和 `sContent`。
-不是有效文字时，再调用传送门的静态 `getBitmap()`，并输出不依赖 Xposed 的
-`CapturedContent`。这些字段和方法属于传送门 4.2.1 的私有实现，是升级宿主版本时最需要
-重新核对的接口。
-
-活动会话中再次收到 `startPick*Task` 会被忽略，防止传送门移动过程中重复初始化并删除已有
-预览。
-
-### 3.1 API 102 的 Chain 模型与延迟重放
-
-libxposed 102 没有 before/after 回调，也没有 `XposedHelpers`、`MethodUnhooker` 和注解式 Hook。
-安装形式统一为 `xposed.hook(executable).intercept(Hooker)`，拦截器内部只有一个 `Chain`：
-
-- 原 `beforeHookedMethod` 的代码写在 `chain.proceed()` 之前，原 `afterHookedMethod` 的代码写在
-  之后，`param.thisObject` / `param.args` / `param.method` 变成 `chain.thisObject` /
-  `chain.args` / `chain.executable`；
-- 原 `param.setResult(null)` 变成不调用 `proceed()` 直接返回，`BaseFloatView.addToWindow()` 的
-  抑制就是这样实现的；
-- Hook 目标由 `PortalReflect.requireMethod()` 用 `getDeclaredMethod` 取得，只接受声明在该类上的
-  方法。继承来的方法不会被当成 Hook 目标，否则一个 Hook 会对该父类的所有子类生效；
-- `PortalHooks` 把 `XposedInterface` 存成 `@Volatile` 静态字段，因为延迟重放发生在真实 UP 时，
-  已经离开了 `onPackageLoaded` 的调用栈。
-
-`cancelTask()` 和控制码 `257` 的延迟重放（时序见 4 和 10）在 102 下用 ORIGIN invoker 完成：暂存
-`chain.executable`、`chain.thisObject` 和 `chain.args`，真实 UP 后执行
-`xposed.getInvoker(method).setType(Invoker.Type.ORIGIN).invoke(receiver, *args)`，等价于旧的
-`XposedBridge.invokeOriginalMethod`。ORIGIN 本身已经跳过全部 Hook，但 `REPLAYING_HOST_CALL`
-这个 ThreadLocal 仍然保留，因为 `handleCallback` 也读它来区分重放与真实宿主调用。
-
-`PortalContentCaptureSource` 和 `MiuiMotionSource` 只做普通反射，因此它们改用 `PortalReflect`
-之后完全不再依赖 Xposed API：公共运行时里只有 `DragShareModule` 和 `PortalHooks` 允许导入
-`io.github.libxposed.api`。
-
-## 4. 为什么原方案需要“松手后再摸一次”
-
-“Android 底层限制，所以新悬浮窗只能等下一次触摸”只说对了一半。
-
-Android 普通 View 触摸分发确实有这个约束：一次手势在 `ACTION_DOWN` 时已经确定窗口和
-View 目标。长按识别发生在这条手势中途，此时新加一个系统悬浮窗口，
-WindowManager 不会把正在进行的手势重新定向给新窗口。因此，如果实现只监听悬浮窗自己的
-`onTouchEvent()`，它收不到当前手势，只能等用户抬手，再以一次新的 `ACTION_DOWN` 触摸
-悬浮窗。这就是旧方案表现为“松手后再次移动才跟手”的原因。
-
-但限制的是“中途更换普通事件接收窗口”，不是“程序无法知道当前手指坐标”。DragShare
-采用旁路观察来规避：
-
-1. 传送门服务创建时，`RootTouchSource` 就已开始读取触摸设备，而不是等悬浮窗出现后才
-   开始监听。
-2. 预览窗使用 `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`，完全不尝试抢占已有手势。
-3. root 直接读取 `/dev/input/event*` 的 Linux `input_event` 流。这个流位于 Android
-   View 分发之前，仍包含当前那根手指后续的全部坐标帧和物理抬手状态。
-4. 每个坐标帧经 ABS 范围、屏幕尺寸和旋转换算后送到主线程，控制器直接调用
-   `WindowManager.updateViewLayout()` 改变悬浮窗位置。
-5. root 就绪后，它成为唯一权威输入源。MIUI 通道的 MOVE/UP/CANCEL 不再参与会话结束，
-   避免两套来源的时序互相打架。
-6. 传送门移动时会发出 `cancelTask`、控制码 `258`，还可能发出过早的 `257`。root 活动
-   拖拽中这些信号都不会结束 DragShare；`cancelTask` 和 `257` 的原调用会被暂存，在 evdev
-   真正抬手时按到达顺序回放，让宿主完成任务状态复位。`258` 只代表移动取消，继续抑制。
-
-### 4.1 小窗触发与暂停
-
-传送门以长按识别时的最近触点为起点。没有可靠坐标时以第一帧有效移动为起点。无障碍以长按
-超时时的稳定触点为起点，内容回调时检查最新位置，识别期间发生的移动仍计入距离。
-新装默认“拖到边缘”。已保存的设置优先。EdgeGesture 按屏幕尺寸、系统栏和拖动方向判断目标边，
-向该边移动至少 16 dp 并在 44 dp 边缘区域停留 90 ms 后确认。顶部、底部触发带从相应系统栏向内容侧计算，系统栏内不计入停留。离开或换边重新计时，UP/CANCEL、
-服务销毁、暂停和新手势都会使旧计时失效。移回中央 36% × 36% 区域取消，不分享到当前目标。
-触感仅在成功挂窗后请求一次。环形菜单原有展开延迟不变。
-
-应用规则按包名保存。无障碍模式对禁用应用跳过节点遍历，过滤内容类型早于截图。
-传送门仅在存在规则时异步查询前台任务，优先使用有权读取的系统任务列表，再限时调用 Root。
-320 ms 内没有结果时退回边缘触发。异步结果必须匹配原等待对象，前台包名不落盘。
-控制中心磁贴 DragShareTileService 与主页使用同一暂停截止时间。
-
-旧版普通拖动模式检查直线位移，不累计每一帧的路程。方向模式要求朝目标边缘的位移达标，且该轴位移
-不小于另一轴。流光固定向下，环形和近手允许左右，近手传感器在预览显示后才启动。
-简洁和现代菜单原有的 16 dp 方向判断仍从长按起点计算。
-
-等待期间不挂窗、不查分享目标、不暂存 PNG、不锁背景。重复识别不能重置起点。
-传送门在输入线程按触摸序列区分新旧手指，松手或取消后排队中的移动和旧回调不能触发预览。
-首次接管已按下手指的 evdev 帧按移动处理，新的真实按下则取消旧手势。等待期仍按约定暂存
-宿主取消调用，真实 UP 时复位宿主。MIUI 回退连续 3 秒无移动会清理会话，Root 跟手不受此限制。
-
-主页暂停按钮保存 15 分钟后的截止时间。两条路径都在下次识别前检查，暂停时取消当前手势，
-传送门仍走宿主生命周期且抑制原浮窗，无障碍保留 Root 连接但停止新的长按识别。
-到期后无需重启或定时唤醒。关闭文字分享会隐藏预加载分词库并跳过预加载。只有打开 Debug 且选择文件日志时才显示导出入口。
-
-默认情况下原页面仍可能滚动，这是旁路观察方案的预期行为：evdev 读取只是观察事件，
-`FLAG_NOT_TOUCHABLE` 的悬浮窗也不消费事件。开启“拖拽时阻止背景滑动”后，控制器会在
-会话激活后优先调用隐藏的 `InputManager.cancelCurrentTouch()` 让原窗口收到 `ACTION_CANCEL`；
-在没有该方法时再尝试 `monitorGestureInput(...).pilferPointers()`。root evdev 仍作为 DragShare
-的唯一坐标源。该隐藏 API 受 ROM 权限控制，
-失败时只记录 `DragShare/InputBlocker` 日志并回退到默认旁路行为，不会结束拖拽。
+`DragShareSettings` 按截止时间计算 15 分钟暂停，无须常驻倒计时。暂停会取消当前手势，保留输入和状态检测，期间不接受新取样。首页和控制中心磁贴共用截止时间。
 
 ## 5. root 输入解析
 
@@ -213,11 +61,11 @@ WindowManager 不会把正在进行的手势重新定向给新窗口。因此，
 1. 从 `/proc/bus/input/devices` 解析 64 位或分成两段的 32 位 ABS 位图，要求同时有多点 X、Y 轴。`INPUT_PROP_DIRECT` 按位判断，优先于名称匹配。名称候选排除间接指针和触控板。普通权限下没有可用设备时以 Root 重试。
 2. 按顺序用 `getevent -lp` 验证两轴最大值。某一设备缺少范围时继续检查下一候选。
 3. 优先直接打开设备节点；失败时启动 `su -c exec cat <device>` 并读取其 stdout。
-4. 根据注入进程位数解析 16 字节或 24 字节 `input_event` 结构。
+4. 根据模块进程位数解析 16 字节或 24 字节 `input_event` 结构。
 5. 维护最多 16 个 MT slot，处理 `ABS_MT_SLOT`、`ABS_MT_TRACKING_ID`、
    `ABS_MT_POSITION_X/Y`、`BTN_TOUCH`，并在 `SYN_REPORT` 时提交一帧。新接触只沿用同帧已上报的轴，避免按钮晚于坐标时丢失 DOWN。确认按下后可等下一帧补齐另一轴，抬起时丢弃未完成的接触。只有按键的输入设备在松手时清除占位 ID。
 6. 第一个坐标完整的活动 slot 负责同一次拖动。真实 tracking-id 结束或按键松开时输出 UP。第二指介入、同槽换指和 `SYN_DROPPED` 触发 CANCEL。丢帧后忽略残缺报告，等待释放边界再接收新按下。已观察到 `BTN_TOUCH` 的设备必须等其归零。
-7. 设备打开的瞬间手指往往已经按下（传送门是在第一次长按时才创建服务、才打开设备），此时
+7. 服务连接或输入重建时，打开设备的瞬间手指可能已经按下，此时
    evdev 不会补发已经发生过的 `ABS_MT_TRACKING_ID` 和 `BTN_TOUCH` 边沿，只有后续的坐标帧。
    因此 `RootTouchSource` 在打开设备后调用 `EvdevTouchParser.adoptInProgressGesture()`：
    下一帧只要有完整坐标且没有看到按键抬起，就以该坐标作为 ACTION_DOWN 接管这次手势，并为该
@@ -238,23 +86,13 @@ ABS 最大值：121999 x 265599
 设备节点和范围也都不能硬编码。当前只以第一个有效活动 slot 驱动拖拽，多指中途介入不属于
 已验证场景。
 
-`MiuiMotionSource` 通过反射注册
-`MiuiInputManager.MiuiMotionEventListener`。在目标 ROM 上可能出现“注册成功但不下发事件”，
-所以它只作为 root 未就绪时的回退。仲裁看的不是“设备已打开”而是“root 流真的出过事件”：
-`PortalHooks.dispatchMotion()` 只在 `hasReadyRootSource()` 且已收到过至少一个 root 指针
-（`rootPointerSeen`）时才丢弃 MIUI 事件，`cancelTask`/`257` 的延迟重放也用同一条件。否则
-传送门进程第一次拖拽时会出现“设备刚打开、root 流还没产出任何事件”的窗口，MIUI 事件被丢掉而
-root 事件还没来，预览就会停在原地不跟手。
+输入线程阻塞读取设备。设备能打开和已经收到完整 DOWN 是两种不同的状态。运行时报告两项，只有收到完整 DOWN 才显示“已收到触摸”。`MiuiMotionSource` 只留作旧适配参考，当前版本没有第二路手势来源。
 
-root 输入线程使用阻塞式读取，不是高频定时轮询；它随传送门服务生命周期存在，主要开销是一个
-等待内核事件的线程，空闲时不会持续计算坐标。近手方向的旋转向量/加速度传感器则只在启用
-该选项且拖拽会话活动期间注册，松手、取消或服务销毁时立即注销。
+读取器持续不可用时，每隔约 5 秒尝试一次，连续最多重建 3 次。就绪后清零计数。重建前废弃旧引用并取消旧会话，每次创建独立实例。事件回调同时核对读取器和内容来源身份，避免旧线程的 EOF 或 CANCEL 结束另一轮手势。关闭读取管道的工作移出主线程。近手方向的传感器只在已显示预览且需要判断方向时工作，选定后即注销。
 
 ## 6. 悬浮预览与底部菜单
 
-传送门路径的预览、菜单和流光光效层使用宿主已获 `INTERNAL_SYSTEM_WINDOW` 授权的
-`TYPE_SYSTEM_DIALOG`；无障碍路径使用
-`TYPE_ACCESSIBILITY_OVERLAY`。两种来源的悬浮层都带有：
+预览、菜单和流光光效使用 `TYPE_ACCESSIBILITY_OVERLAY`。窗口标志如下。
 
 ```text
 FLAG_NOT_FOCUSABLE
@@ -262,7 +100,7 @@ FLAG_NOT_TOUCHABLE
 FLAG_LAYOUT_IN_SCREEN
 ```
 
-代码运行在具有相应系统能力的传送门进程中。简洁样式的文字预览为 `184 x 112 dp`，最多四行；
+预览由本应用的无障碍服务创建。简洁样式的文字预览为 `184 x 112 dp`，最多四行，
 图片预览为 `148 x 148 dp`。预览水平居中于手指，垂直放在手指上方 `20 dp`，并根据状态栏、
 刘海、导航栏和分享菜单边界做夹取。
 
@@ -278,16 +116,11 @@ FLAG_LAYOUT_IN_SCREEN
 现代样式沿用简洁样式的上、下、左、右和近手菜单几何，但预览与菜单根节点改为
 `ModernOverlayComposeView` 内的 `ComposeView`。该根节点显式提供 `LifecycleOwner`、
 `SavedStateRegistryOwner` 和 `ViewModelStoreOwner`，因此可安全地
-作为独立 `TYPE_SYSTEM_DIALOG` / `TYPE_ACCESSIBILITY_OVERLAY` 窗口运行。预览始终为正方形：
+作为独立的 `TYPE_ACCESSIBILITY_OVERLAY` 窗口运行。预览始终为正方形。
 文字按 Unicode 字符数量增长，图片按像素几何平均尺寸增长，最终限制为不超过屏幕宽度的三分之一。
 模糊不在 Compose 中实现，也不使用 `textureBlur()`、截图采样或
 `FLAG_BLUR_BEHIND`。后者会走 WindowManager 的全局 dim layer，不满足局部效果的边界。
-`ModernOverlayWindow` 将每个现代根 View 放入独立的透明 `Dialog` 窗口。无障碍和传送门都使用
-Android 公共 `Window.setBackgroundBlurRadius()`；传送门运行在宿主进程并采用其
-`TYPE_SYSTEM_DIALOG`。2026-07-21 的同进程纯色窗口对照显示：在 View/窗口均为 `alpha=1`、
-`PixelFormat.OPAQUE` 的前提下，`2008` 是唯一保持实色的可见候选；`TYPE_PHONE` 等其他可见候选
-仍呈现额外半透明。代码不调用隐藏 View API、
-不使用截图采样；系统关闭 cross-window blur 或设备不支持时回退为不透明 Card。窗口的透明
+`ModernOverlayWindow` 将每个现代根 View 放入独立的透明 `Dialog` 窗口。通过 Android 公共 `Window.setBackgroundBlurRadius()` 使用局部背景模糊。当系统关闭 cross-window blur 或设备不支持时回退为不透明 Card。窗口的透明
 `GradientDrawable` 和根 View 均提供 `16 dp` 圆角裁剪，使系统效果只在预览或菜单自己的窗口范围内渲染。Compose 可见背景由 Miuix `Card` 承载，使用零内边距、默认
 `16 dp` 圆角和 `surfaceContainer` 颜色；原生模糊可用时按“玻璃不透明度”混合该颜色，不可用时回退为
 不透明 Card。预览与菜单仍带
@@ -322,14 +155,9 @@ DecorView。入场和退场动画直接作用于 DecorView，因此 Card 内容�
 屏幕倾斜和导航栏处理。DragShare 的旁路输入窗口不能安全地接管宿主 Surface，因此本版本
 保留光效、分段展开、错峰弹入和距离缩放，暂不复制整屏倾斜；这不影响分享命中和跟手坐标。
 
-底部菜单高 `96 dp`（流光样式为 `152 dp`）。简洁样式根据“菜单位置”在对应边缘的触发区
-显示；左右位置使用 `ScrollView`，上下位置使用 `HorizontalScrollView`。简洁和现代样式在一次
-手势的首次展开前，还必须从长按起点朝菜单方向移动至少 `16 dp`：下/上/左/右分别要求下滑、上滑、
-左滑、右滑。这样初始长按位置落在热区内不会直接展开；资格一旦获得会保持到本次手势结束，菜单
-暂时收起后重新进入热区仍可再次展开。背景不透明度、
-背景圆角和菜单到边缘距离只作用于简洁样式；背景不透明度使用绝对 alpha，`100%` 一定是
-完全不透明，不会与主题色自身的 alpha 相乘。简洁菜单将背景作为独立图层绘制，使传送门和无障碍
-两种窗口来源都使用相同的背景透明度路径。“图标不透明度”同时作用于所有样式的目标图标
+底部菜单高 `96 dp`（流光样式为 `152 dp`）。左右位置使用 `ScrollView`，上下位置使用 `HorizontalScrollView`。简洁和现代样式在出窗后移动超过系统触摸容差即可选择，不要求再次朝边缘移动固定距离。若起点已在热区，仍需在出窗后继续移动。菜单暂时收起后，同一次手势重新进入热区仍可再次展开。
+
+背景不透明度、背景圆角和菜单到边缘距离只作用于简洁样式。背景不透明度使用绝对 alpha，`100%` 完全不透明。简洁菜单将背景作为独立图层绘制。“图标不透明度”同时作用于所有样式的目标图标
 和名称。“手指移开时关闭分享菜单”是四种样式的公共设置：简洁、现代和流光菜单只在
 实际菜单或触发带内保持展开，环形菜单只在展开面板及其项目缓冲区内保持展开。离开后会暂时
 收起，同一手势重新进入对应触发带仍可再次显示。普通线性菜单会在约 `160 ms` 内淡出后移除；
@@ -420,22 +248,9 @@ MCP 还会对截图背景做 `500 ms` 的缩放/平移动画，并在部分设�
   状态图案使用 Material `CheckCircleOutline` 和 `ErrorOutline`，尺寸 `170 dp`，在卡片右下区域按
   `(50 dp, 38 dp)` 偏移并裁切，颜色为 `#36D167` / `#D1A336` / `#D13636`。卡片只有两段文字：
   `20 sp` 标题（正在检测 / 未激活 / 部分激活 / 已激活）、`36 dp` 间隔和 `14 sp` 状态来源
-  （`ROOT`、`ROOT · LSPosed`、`ROOT · 无障碍`），不再显示提示摘要；无障碍模式下点击卡片仍直接
-  打开系统无障碍授权设置页，传送门模式下点击卡片是手动重新检测；
-- 状态卡下方提供暂停分享与重启传送门两个快捷操作。其后的“检测项”卡片按来源顺序逐项给出结论，排版沿用 KernelSU 首页信息卡：标题为
-  `headline1` Medium，取值为 `body2`，行间距 `24 dp`，最后一行不留底距，失败项取值用 `#D13636`。
-  传送门模式依次是 Root 权限、LSPosed 服务、模块作用域、传送门 Root 权限、LSPosed 注入、传送门
-  版本、内容获取方式、模块版本；无障碍模式依次是 Root 权限、无障碍服务、无障碍连接、Root 输入、
-  内容获取方式、模块版本。“LSPosed 服务”和“模块作用域”只在框架 binder 真的到达模块进程时出现，
-  框架没有回应时整行不显示，绝不能渲染成失败项。检测尚未完成的项显示“检测中”。“LSPosed 注入”
-  取值为已注入当前版本、旧版本仍在运行、传送门未运行或未注入。框架提供运行状态时以 `HookedTarget.getState()` 判断新旧。`UP_TO_DATE` 才代表当前版本。判定“传送门未运行”时核对进程，框架没有返回
-  binder 时握手超时后由 root `pidof` 确认传送门进程是否存在。传送门版本通过
-  `QUERY_ALL_PACKAGES` 读取 `com.miui.contentextension` 的 `versionName (longVersionCode)`，
-  未安装时显示“未安装”；
-- 检测状态由进程级 `ActivationMonitor` 持有（见 7.1），切换页签或返回主页不会重新探测；
-- 判断来源：模块 Root 通过限时 `su -c id -u` 检测，传送门 Root 由已注入进程在后台执行同一探测
-  后受限上报；启用状态、作用域和已注入版本优先来自 libxposed service 的框架 binder，框架不回应
-  时才退回版本化 Provider 握手（见 7.1）；
+（`ROOT` 或 `ROOT · 无障碍`）。点卡片时，如果开关或连接异常就去系统设置，已开启并连接时重新检测。
+- 首页展示当前样式对应的菜单方向、暂停操作和具体检测项。异常时提供“开启无障碍服务”或“检查无障碍服务”，另有“检查后台限制”打开本应用信息。Debug 开启时显示最近一次长按和上次进程退出。
+- 检测项依次为 Root 权限、无障碍开关、无障碍连接、Root 输入、内容获取方式和模块版本。切换页签不会触发新一轮 Root 探测。
 - 关于页整体成为“关于”页签，不再有返回图标；开放源代码许可仍是二级页；
 - 可见性页、排序页和无障碍应用黑名单页仍是二级页，都使用 `Scaffold` + `MiuixScrollBehavior` +
   可折叠 `TopAppBar`；二级页使用 Miuix `miuix-navigation3-ui` 的 `NavDisplay`、`NavKey` 和装饰后
@@ -443,10 +258,7 @@ MCP 还会对截图背景做 `500 ms` 的缩放/平移动画，并在部分设�
 - 页面入口使用 Miuix `ArrowPreference`；可见性应用组使用 Miuix `Card` + 三态 `Checkbox`，
   Activity 子项使用二态 `Checkbox`；
 - `OverlayDropdownPreference` 提供颜色和拖拽样式（简洁、流光、环形、现代）选择；
-- `SwitchPreference` 提供文字分享、图片分享、拖拽时阻止背景滑动和四种样式共用的离开关闭开关；
-  无障碍模式额外提供默认关闭的“横屏启用识别”。
-- 无障碍模式还提供“长按时间”（`250..1200 ms`）和“长按容错”（`50..200%`）滑块；未调整
-  长按时间时沿用系统 `ViewConfiguration` 的默认值，灵敏度按默认移动容差的倍率计算。
+- `SwitchPreference` 控制文字分享、图片分享、拖动时阻止背景滑动、移开时关闭菜单和横屏识别等选项。横屏默认关闭。按压时间固定为 3 秒，主页不提供手势切换。
 - `SliderPreference` 提供边缘触发距离、滚动速度和公共图标不透明度。
 - 简洁样式额外提供菜单位置（上、下、左、右、近手方向）、背景不透明度、背景圆角和菜单到
   边缘距离。近手方向在
@@ -454,10 +266,9 @@ MCP 还会对截图背景做 `500 ms` 的缩放/平移动画，并在部分设�
   并立即注销传感器，本次手势后续即使菜单暂时收起也不会换边。
 - 现代样式复用菜单位置（底部菜单两侧保留 `12 dp` 空隙），并提供原生局部模糊半径
   （`0..150 dp`）和 UI 标题为“模糊不透明度”的滑块（`0..90%`）。底层仍使用
-  `modern_glass_opacity_percent` 表示 Card 玻璃颜色混合；设置变化会通过 Provider Bundle
-  传给传送门进程，下一次拖拽直接生效。
+`modern_glass_opacity_percent` 表示 Card 玻璃颜色混合。保存后在下一次拖拽生效。
 
-主页面的“菜单可见性”和“菜单排序”是独立页面：
+设置页提供入口可见性和排序页面。
 
 - 可见性页先把文字和图片 MIME 能处理的 Activity 合并，再按包名分组。列表结构按 KernelSU
   `SuperUserMiuix` 的搜索结果源码实现：应用大类卡使用正常的 `12 dp` 页面边距，不带左侧缩进
@@ -488,137 +299,21 @@ MCP 还会对截图背景做 `500 ms` 的缩放/平移动画，并在部分设�
 `WindowCompat.setDecorFitsSystemWindows(false)`，系统栏透明；所有页面由 Miuix Scaffold 和
 TopAppBar 统一消费 system bars、display cutout 与底部导航栏 insets，实现 edge-to-edge。
 
-“应用黑名单”会随内容获取方式切换入口。传送门模式使用 root 执行
-`am start --user current -n com.miui.contentextension/com.miui.contentextension.setting.whitelist.BlacklistSettingActivity`，
-从而启动传送门未导出的原生黑名单 Activity；启动失败时只提示错误，不会尝试非 root 的普通
-`startActivity()`。无障碍模式使用模块自身的 Miuix 子页面：通过 `QUERY_ALL_PACKAGES` 查询已安装应用，
-支持名称或包名搜索并显示归一化图标。当前默认桌面和 `Settings.Secure.DEFAULT_INPUT_METHOD` 指向的
-当前输入法始终显示为已加入、禁用开关的内置项；其余应用的开关保存到模块 UID 的设置中。无障碍
-模式下主页状态卡也可直接打开系统无障碍授权设置页。
+“应用黑名单”由模块自身管理。使用 `QUERY_ALL_PACKAGES` 查询已安装应用，支持名称或包名搜索。当前桌面与输入法始终跳过。每个应用规则只允许跟随全局、禁用、仅文字、仅图片，无法绕过黑名单或已关闭的内容开关。
 
-### 7.1 激活检测：框架优先，握手兜底
+### 7.1 激活和恢复
 
-模块进程一启动就由 `DragShareApplication` 调用 `XposedServiceStatus.register()` 注册
-`XposedServiceHelper.OnServiceListener`。框架在进程启动时把 binder 发给模块，helper 会把早到的
-binder 重放给新监听器，因此注册时机不敏感。`ActivationMonitor` 用一个 `coroutineScope` 并发起
-`su -c id -u` 的 Root 探测与 `awaitService()`（最多等 `1.5 s`）：两者互不依赖，串行只会白等一份
-延迟，Root 未授权时 binder 等待直接取消。拿到 `XposedService` 后在同一个进程内直接问框架三件事：
+`ActivationMonitor` 持有进程级状态。页面首次创建时探测一次，回到前台的真实 ON_START、已连接时点状态卡或手动重启结束时可刷新。忽略注册观察者时系统重放的 ON_START。Root 授权检测使用限时任务，结果与开关及本进程的连接状态合并。Root 未授权时仍显示无障碍状态。开关开启、服务已绑定、输入已就绪且收到完整 DOWN 后才显示已激活。
 
-| 检测项 | 框架来源 |
-| --- | --- |
-| LSPosed 服务 | binder 绑定成功本身就说明模块已启用，取值为 `frameworkName frameworkVersion · API apiVersion` |
-| 模块作用域 | `getScope()` 是否含 `com.miui.contentextension` |
-| LSPosed 注入 | `getRunningTargets()` 中传送门进程（`com.miui.contentextension` 或其 `:` 子进程）的 `HookedTarget.getState()`：任一进程为 `UP_TO_DATE` 即已注入当前版本；只有 `STALE`/`RELOADING`/`FAILED` 时为旧版本仍在运行（框架可能正在热重载）；列表为空为传送门未运行。**不要**用 `loadedVersionCode` 判定 —— API 文档写明它只是诊断值，框架可能用更强的代码标识判断新旧，比较版本号会把仍跑旧代码的进程说成已是当前版本 |
+`AccessibilityRuntimeStatus.isServiceEnabled` 只读 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`，按冒号分隔并用 `ComponentName.unflattenFromString` 比对包名和类名。仅保留本服务是否匹配。读取受限时再查询已连接的服务，能确认时显示开启，不能确认时显示“系统未提供状态”。`onServiceConnected`、`onUnbind` 和 `onDestroy` 分别维护服务连接。状态或输入变化只更新对应检测项。
 
-这三项都不需要 root，也不需要冷启动传送门，是把首页从“十几秒握手”变成“一次进程内 binder 调用”
-的原因。任一调用抛异常时对应值取 `null`：框架实现差异只会让该行消失并退回下面的握手路径，不会
-被渲染成失败。作用域明确不含传送门时，无论传送门进程报告什么都判为未注入 —— 不在作用域里的宿主
-根本不会加载模块。实测 LSPosed 2.1.1 在模块 APK 被替换后会把该进程直接从 `getRunningTargets()` 里**移除**，而不是留下
-`STALE`：所以“传送门还活着但跑的是旧模块”在框架眼里等于“没有目标”。因此每份上报都带上
-`EXTRA_PORTAL_PID`（`ModuleActivation.reportPortalStatus()` 统一塞入），版本不匹配的上报也会记进
-`last_report_version`/`last_report_pid`。检测时若最后一份上报来自别的版本、而那个 pid 仍在
-`pidof com.miui.contentextension` 里，结论就是旧版本仍在运行 —— 不启动任何东西，也不等一份旧代码
-再也发不出的上报（旧代码上报的是旧 `versionCode`，Provider 按约束拒收）。这台设备上换版本号安装会
-顺带杀掉传送门进程，于是走的是“传送门未运行 → 冷启动 → 已注入当前版本”这条更快的路。
+`observeServiceSwitch` 在页面处于 STARTED 状态或磁贴可见时注册观察者。离开后注销，不在后台轮询或改写系统设置。控制中心的 `DragShareTileService` 在点击时再核对开关和连接。开关已关闭或服务未连接时经 AndroidX 进入系统无障碍设置，原有暂停截止时间不变。已连接时切换暂停，锁屏时先等用户解锁。
 
-作用域判定写在纯函数 `portalInjectionState()` 里，且优先级高于一切进程上报：刚被移出
-作用域时，之前启动的传送门进程仍带着模块，`getRunningTargets()` 照样报出当前 `loadedVersionCode`，
-但那台宿主不会再加载模块。状态卡的总结论也由该行推出（`portalInjection == Injected && 传送门 Root`），
-因此“模块作用域”显示缺少传送门时绝不会出现“已激活”。此时也不再冷启动传送门 —— 框架不会把模块
-加载进去，等上报同样是白等。
+### 7.2 设置与传送门
 
-“LSPosed 注入”在框架回应时**只**听框架：存量上报会比产生它的进程活得久，用它判定会把已经退出的
-传送门说成已注入。框架没有回应时才回退到存量上报。
+设置保存在模块 UID 的 SharedPreferences，跨进程只经受限 Provider 传递。兼容的设置 Bundle 也固定为无障碍来源。旧进程若还加载着旧代码，更新后可手动重启传送门。新 Hook 仅报告版本和进程号并在添加浮卡时检查接管状态。
 
-“传送门 Root 权限”不再依赖传送门进程。授权属于 UID，所以模块进程用 root 降到传送门 UID 再让 `su`
-在那里决定即可：`su <portalUid> -c 'id -u; su -c id -u || true'`，第一行回显 UID 证明降权真的发生了，
-后面出现 `0` 即为已授权，只有回显不对（某些 root 方案的 `su <uid>` 写法不同）才算“问不出来”。
-这条命令和模块自身的 Root 探测并发执行，因此不额外增加耗时，也不需要传送门在后台。问不出来时才
-退回传送门自己的上报。
-
-传送门任一进程的 `Instrumentation.callApplicationOnCreate` 返回后，Hook 就在名为
-`DragShare-PortalActivation` 的后台线程调用 `report_injected`，extras 携带 Hook 代码编译时的
-`BuildConfig.VERSION_CODE`；随后在后台以传送门 UID 执行 `su -c id -u`，通过同一受限调用上报
-`portal_root_granted`。上报不再依赖 `TextContentExtensionService` 的生命周期，因此传送门只要有
-进程活着（哪怕没有在前台使用过内容扩展）就会被识别为已注入。上报只做一次，成功即置
-`activationReported`。Provider 只接受传送门或模块自身 UID，并且只有上报版本等于当前 APK
-版本时才写入 `module_activation`。主页只有“已注入 + 传送门 Root 探测通过”才显示已激活；有 Root
-但任一检查未通过时状态卡显示“部分激活”，具体是哪一项未通过由“检测项”卡片给出。APK 更新但传送门
-仍保留旧进程时，旧版本值不会匹配：框架能回答时“LSPosed 注入”显示“旧版本仍在运行”，否则显示
-“未注入”，直到传送门以新模块代码重启。此时握手整段被跳过：进程加载的模块版本在它启动时就定死了，
-`am startservice` 只会走到旧代码的 `onStartCommand`，上报的仍是旧 `versionCode` 并被 Provider 拒收，
-所以等满 `12 s` 注入超时是纯浪费 —— 框架报出“旧版本”时直接出结论。普通 `get_settings` 不更新此标记。
-
-框架已经证明当前版本已注入、且传送门 Root 也已上报时，检测到此结束。只要这两项还缺一项
-（包括根本没有框架 binder 的情况），主页就会用 root 把传送门叫起来。这里**先**读它自己的
-`content://com.miui.contentextension.provider.switchcontrolprovider`：HyperOS 把后台启动规则也套在
-root shell 上，传送门没有进程时 `am startservice` 会直接以 `Error: app is in background` 退出
-（退出码 255），而发布 ContentProvider 会正常拉起进程、跑到传送门的 Application，
-`Instrumentation.callApplicationOnCreate` 上的 Hook 正是在那里上报 —— 实测这一步（含进程冷启动）
-约 1.4 s，不需要任何 UI，也不改动传送门状态。查询失败时才退回 `am startservice`，目标仍只有
-`com.miui.contentextension/.services.TextContentExtensionService`（若服务已在运行，其
-`onStartCommand` Hook 也会再次上报）。两条路都失败时不再等上报，直接出结论：等一份不可能到来的
-报告只是白等超时。等待上报不再轮询，而是注册
-`ModuleActivation.activationPreferences()` 的 `OnSharedPreferenceChangeListener`：注入报告最多等
-`12 s`（冷启动传送门需要几秒）。上面的直接探测问不出来时才需要等传送门自己的上报：首份报告最多等
-`6 s`，而“复核一个已经显示在卡片上的答案”只等 `2 s` —— 复核请求走传送门已经在监听的设置 URI
-（`ModuleActivation.requestPortalRootReprobe()` → 观察者里再跑一次 `probePortalRootAccessAsync()`），
-而被系统冻结（cached app freezer）的传送门进程可能几秒后才收到这个通知，所以超时后保留卡片上的
-上一个答案而不是把整张卡挂住。每份 root 上报都会递增 `portal_root_sequence`，模块靠它区分新答案和
-存量答案：值本身不变也算回答过，等的是这次往返而不是数值变化。因为观察者也是这条复核通道，它
-故意活得比文本服务久——服务销毁后不再注销，只在进程结束时消失。若注入
-报告始终没来，就用 root `pidof com.miui.contentextension` 判断传送门是否根本没起来，从而把
-“传送门未运行”和“未注入”分开显示。这一步在框架回答过时同样要做：框架的 `getRunningTargets()` 只列出
-装载了本模块的进程，所以“传送门在跑但没装载模块”和“传送门没在跑”在框架眼里长得一样，只有 `pidof`
-能分开，且它是在尝试启动之后看的，比框架那次快照更新，因此结论优先级高于框架。握手期间已经由框架回答
-的检测项会先发布到卡片上，注入一旦确认也立即发布，因此冷启动传送门时整张卡片不会停在“检测中”
-等满超时，“LSPosed 注入”也不会被后面那 `6 s` 的传送门 Root 等待压住。`su` 的超时按
-用途区分：首次授权可能要等 root 管理器弹窗，`id -u` 给 `12 s`，其余命令 `6 s`。该流程不会调用 `force-stop`，也不会启动或停止
-`com.miui.contentcatcher`。若传送门进程仍运行着启用模块前或旧 APK 的代码，启动命令不会伪造激活
-状态。此时可在首页手动重启传送门。
-
-“重启传送门”是唯一会停止传送门的入口。点按后禁用重复操作，等待原检测取消，检查模块 Root
-权限和当前 Android 用户编号。只对该用户的 `com.miui.contentextension` 执行 `am force-stop`。
-停止命令成功后清除旧注入与传送门 Root 上报，保留上报序号、暂停截止时间和设置。优先查询该用户的
-传送门 Provider，未发现新进程才尝试启动服务。以新 PID 判断是否启动，随后按当前取词模式重新检测。
-进程启动与 LSPosed 注入分开判断。
-
-检测本身由进程级单例 `ActivationMonitor` 持有（参考 InstallerX `DeviceCapabilityProviderImpl` 和
-XiaomiHelper `AppEnvironmentManager` 的“能力状态归单例、UI 只订阅”写法），结果是一个
-`StateFlow<ActivationSnapshot>`，不随可组合项销毁：
-
-- 首次组合按当前内容获取方式检测一次，同一模式不会重复触发，所以切页签、左右滑动或从二级页
-  返回主页都只是订阅已有结果；
-- 只有 Activity 真正的 `ON_START` 才重新检测。`LifecycleRegistry.addObserver()` 会对已 STARTED
-  的宿主同步重放一次 `ON_START`，这一次是重新组合而非用户回到应用，必须被丢弃；
-- 内容获取方式切换会立刻按新模式重新检测；
-- 传送门模式下点击状态卡片就是手动重新检测（会再次尝试拉起传送门）；
-- 常规重新检测保留上次结果。首次检测、切换模式或在传送门模式下手动重启后，卡片重新显示“正在检测”。
-
-`io.github.libxposed:service` 是唯一允许出现在公共运行时的 libxposed 依赖（它是 `implementation`
-依赖，不是 `compileOnly`），而且只允许 `XposedServiceStatus` 为激活检测导入；hook API
-`io.github.libxposed.api` 仍然只能出现在 `DragShareModule` 和 `PortalHooks` 里。API 文档把
-`getRunningTargets()` 标注为诊断用途，个别框架实现可能不返回或直接抛异常，因此 Provider 握手必须
-一直保留为兜底路径，不能因为“框架能答”就删掉。作为对比，InstallerX 并没有真正检测注入，它的
-`isLSPosedActive` 是用户自己在设置里勾的开关。
-
-### 7.2 配置跨进程传递
-
-设置保存于模块 UID 的 `drag_share_settings` SharedPreferences。传送门代码运行在
-`com.miui.contentextension` UID，不能直接读取该文件，因此传送门运行时创建、设置变化和每次
-`startPick*Task` 前都会通过 Provider 读取：
-
-```text
-PortalHooks
-    -> ContentResolver.call(content://com.nirlvy.hyperdragshare.share, "get_settings")
-    -> ShareImageProvider.enforcePortalCaller()
-    -> DragShareSettings.readLocal() -> Bundle
-    -> PortalContentCaptureSource -> DragShareController.show(content, point, settings)
-```
-
-Provider 只允许模块自身或传送门调用。读取失败时控制器回退到浅色、简洁样式、`56 dp`、
-`560 dp/s` 且不抑制背景的默认值；`saveLocal()` 同时通知 settings URI，两个来源都会取消
-活动会话并按新模式重建，不需要重启传送门。
+`XposedServiceStatus` 独立观察框架服务，在后台读取作用域。框架不回应、版本不支持或作用域不包含传送门时，不展示重启入口。手动重启在模块进程执行，避免重复点击，完成后提示结果，不修改暂停时间。旧版传送门的注入诊断与取词实现可以在历史版本查看，主界面不再使用该分支。
 
 ### 7.3 边缘触发距离
 
@@ -645,24 +340,7 @@ Provider 只允许模块自身或传送门调用。读取失败时控制器回�
 
 ### 7.6 拖拽时阻止背景滑动
 
-开关默认关闭。开启后，`DragShareController` 在 root 输入源第一次送入活动会话时调用
-`BackgroundTouchBlocker.start()`；这样不会让无 root 的 MIUI 回退通道误把合成取消当成拖拽结束。
-该类通过普通 Java 反射访问传送门 UID 可见的隐藏
-`InputManager.cancelCurrentTouch`，必要时再调用 `InputManager.monitorGestureInput` 与
-`InputMonitor.pilferPointers`。成功时系统向原
-前台窗口发送取消事件，后续物理坐标仍从 root evdev 旁路读取；DragShare 自己的窗口始终
-保持 `FLAG_NOT_TOUCHABLE`，因此不会重新接管触摸。结束、取消、服务销毁和下一次会话开始
-都会调用 `dispose()` 释放监视器。
-
-当前 HyperOS 3.0 / API 37 的传送门 UID 未声明 `MONITOR_INPUT`，而无障碍模块进程还会被
-Android 17 的隐藏 API 策略屏蔽对应 `InputManager` 方法和 Stub 字段。因此直接
-`cancelCurrentTouch()` 与 `monitorGestureInput()` 不能作为可靠路径。阻止器在服务创建后预热，
-从当前 ROM 的 `framework.jar` DEX 静态值动态解析
-`IInputManager$Stub.TRANSACTION_cancelCurrentTouch`，再以 root 执行输入服务调用；不会写死
-Binder transaction code、触摸设备节点或分辨率。root 调用只接受返回的零状态 `Parcel`，并在
-成功后记录 `foreground touch stream cancelled through root`。如果 ROM 没有该接口或 root 调用
-失败，启动会记录失败并继续原有旁路行为。这个开关不能保证所有厂商输入栈都能冻结背景，实机
-应同时观察 `DragShare/InputBlocker` 和 `DragShare/UI` 日志。
+开关默认关闭。开启后，只有预览已显示且 Root 输入有效时才尝试启动 `BackgroundTouchBlocker`。预取期间保留原页面交互。成功时原应用可能收到取消事件，Root evdev 仍负责同一手势的结束判断。设备不支持时保持旁路观察，原页面或原应用菜单可能响应同一次触摸。结束、取消和服务销毁时清理监视器。
 
 ### 7.7 目标可见性、排序与内容开关
 
@@ -670,13 +348,13 @@ Binder transaction code、触摸设备节点或分辨率。root 调用只接受�
 
 | 键 | 含义 | 默认值 |
 | --- | --- | --- |
-| `preview_trigger` | 旧值 0 长按即显示，1 任意拖动，2 朝菜单拖。3 拖到边缘 | 3 |
+| `preview_trigger` | 旧版触发值，仅保留用于兼容。长按入口忽略 | 3 |
 | `haptic_feedback` | 小窗出现时请求系统触感 | true |
 | `app_rules` | 按行保存包名与规则 | 空 |
 | `preview_distance_dp` | 旧版触发距离，保留原值 12–64 dp | 24 |
 | `accessibility_skip_editable_controls` | 无障碍跳过输入框、滑块和评分控件 | true |
 | `pause_until_millis` | 暂停结束的 Unix 毫秒时间，0 代表未暂停 | 0 |
-| `content_capture_mode` | `0` 为传送门，`1` 为无障碍 | `0` |
+| `content_capture_mode` | 运行时和兼容 Bundle 均固定为无障碍 | `1` |
 | `text_sharing_enabled` | 是否创建文字拖拽会话 | `true` |
 | `image_sharing_enabled` | 是否创建图片拖拽会话 | `true` |
 | `shared_copy_location` | 分享图片的存放位置：`0` 公共目录、`1` 仅模块私有目录 | `1` |
@@ -686,8 +364,8 @@ Binder transaction code、触摸设备节点或分辨率。root 调用只接受�
 | `text_order` / `image_order` | 文字或图片的分享组件顺序 | 空 |
 | `pinned_text` / `pinned_image` | 两种菜单各自的固定组件，最多 6 个 | 空 |
 | `aliases` | 两种菜单共用的自定义名称和单字符图标 | 空 |
-| `quick_drag` | 按住横拖，沿用保存的常规来源及计时配置供切回边缘时使用 | 关 |
-| `hold_drag` | 在原应用菜单前暂存触点内容，按满 3 秒才接管拖动 | 关 |
+| `quick_drag` | 忽略旧值，下次保存移除，兼容 Bundle 固定关闭 | 关 |
+| `hold_drag` | 固定长按 3 秒，忽略旧值 | 开 |
 | `compact_menu` | 精简菜单与更多入口 | 开 |
 | `show_recent` | 精简模式使用最近打开的应用入口 | 开 |
 | `recent_text` / `recent_image` | 各保留最多 6 个组件名，无文字或图片 | 空 |
@@ -702,20 +380,14 @@ Binder transaction code、触摸设备节点或分辨率。root 调用只接受�
 | `close_menu_when_pointer_leaves` | 四种样式离开菜单/触发区域后暂时收起 | `true` |
 | `accessibility_landscape_recognition_enabled` | 无障碍模式在横屏时是否允许长按识别 | `false` |
 | `accessibility_blacklisted_packages` | 无障碍模式用户选择的应用包名集合 | 空集合 |
-| `accessibility_long_press_timeout_millis` | 无障碍长按超时；`0` 代表沿用系统默认 | `0` |
-| `accessibility_recognition_sensitivity_percent` | 无障碍长按期间移动容差倍率 | `100` |
+| `accessibility_long_press_timeout_millis` | 历史配置，不影响长按时间 | `0` |
+| `accessibility_recognition_sensitivity_percent` | 历史配置，不影响长按容差 | `100` |
 | `log_level` | `0` 关闭、`2` 开启 Debug。旧信息等级和未知值按关闭处理 | `0` |
 | `log_destination` | `0` 系统日志、`1` root 保护的文件 | `0` |
 
-“启用图片分享”下方的“图片存放位置”下拉项对应 `shared_copy_location`，说明按“解决什么问题 /
-带来什么问题”写，且不点名具体应用：模块目录解决相册里出现临时副本，代价是少数接收方读不到、
-会提示“资源不存在”；公共目录解决少数接收方提示“资源不存在”，代价是副本存在期间相册能看到它。
-默认是模块目录——私有能力 URI 在已验证设备上工作正常，只有少数用户失败且原因不明，不能让所有
-人为此在相册里多出临时文件。这一项由模块进程的 `publish_image` 自己读取本地设置并执行
-（见 §9.2），不依赖传送门传回的 Bundle 值。
+“图片存放位置”对应 `shared_copy_location`。默认使用模块私有目录，避免相册出现临时副本。少数接收方读不到时可切换到公共目录，相册在保留期内可以看到副本。模块进程执行 `publish_image` 时重新读取本地设置，见 9.2。
 
-设置页只写模块 UID 的 SharedPreferences；`get_settings` Bundle 将这些集合传给注入进程，
-模块进程的无障碍服务直接读取本地设置。
+设置保存在模块 UID 的 SharedPreferences 中，无障碍服务读取本地设置。
 控制器按 MIME 查询可接收的目标，过滤隐藏键，按图文顺序排序，最后追加新发现的应用。
 `TargetCache` 缓存组件名、名称和图标工厂 60 秒，包变化和配置变化时重新查询。图标每次单独创建。
 精简菜单优先展示复制和分词，图片菜单展示复制、保存与识图扫码。随后最多补齐 4 个应用，先放已固定的，再补最多 2 个最近使用的，剩余按图文排序放置。5 或 6 个已固定的组件继续保留。
@@ -732,56 +404,37 @@ Binder transaction code、触摸设备节点或分辨率。root 调用只接受�
 `MoreTargetsActivity`。仅接受文字或本模块暂存的 UUID 图片 URI。选择器遵守隐藏列表，
 按“操作”和“分享给”分区，可搜索操作名、应用名、别名和包名。固定应用排在前面。只在点选真实的图片接收应用后调用 `publish_image`，搜索、取消、暂存和文字动作不会发布公共副本。
 
-关闭某一种内容时，传送门的对应 `startPick*Task` 不会创建 DragShare 悬浮层，另一
-种内容不受影响。
+关闭某一类内容会阻止该类会话，另一类仍受应用规则约束。
 
-#### 长按 3 秒拖动
+#### 长按内容选择
 
-- 首页的 `DragMode` 提供“拖到边缘”“按住横拖”“长按 3 秒”。已有旧触发方式只在当前选中时显示，用户确认切换后统一重置旧触发值为边缘。应用规则的旧 EDGE、DRAG 项保留至手动修改，新增规则只提供跟随全局、禁用、仅文字和仅图片。
-- 两种无障碍手势保留常规来源、时间和容错。若外部配置同时打开两项，优先使用长按。向传送门返回生效的取词方式，旧进程即使不认识新字段也会让出输入。
-- `LongPressGestureDetector` 以同一根手指的 DOWN 计时。250 ms 后按原坐标在活动窗口中选择文字或媒体。前 2.5 秒移动超过 10 dp 会放弃。最后 500 ms 只允许已锁定原内容的手势提前起拖，预览仍要等满 3 秒，并跟随最新触点。换指、提前松手、切换模式或服务中断会放弃。首次采集须在 750 ms 内完成，期间若已滚动或发生窗口状态变化则丢弃。锁定后同应用菜单事件不会覆盖内容，收到其他包名的窗口状态事件时取消。确认前仅持有内存数据，结束时释放未交付的图片。
-- `HoldMediaRegion` 保留独立的文字及控件，优先选取有边界的本地图片、视频视图或有媒体标识的区域。无描述的自绘 View 需可长按、无子节点、无文字且尺寸受限。屏幕裁切按边界向内取整，跳过密码框和编辑区域，不退回整屏或 Root 二次截图。视频只分享可见帧，既不读取源文件也不下载。
-- `HoldOrigin` 在取样时记录可用的原窗口 ID。原窗口移除或切换应用会取消尚未交付的内容，预览显示后仍有效。同应用菜单窗口关闭不影响原窗口。仅在预览已显示、事件包名是本应用且窗口 ID 对应无障碍覆盖层时忽略自身出窗事件，不读取节点树。无法取得原窗口 ID 时，仅靠窗口移除事件无法判断同包切页。
-- 首页可以直接选拖动方式。仅在 Debug 打开时，`HoldDiagnostics` 在内存保留一次持续至少 2 秒的手势结果、时间及持续时长。系统返回拒绝授权、受保护窗口、请求间隔太短或普通失败时分别提示。短按不会覆盖结果，关闭 Debug 会清空结果。
-- 3 秒到期后重新检查运行状态和应用规则。仅此时才可启动局部识字、预览、触感、背景触摸取消和图片暂存。按应用指定的仅边缘或拖动后显示仍需满足相应条件。系统不允许取消背景触摸时，原菜单可能继续留在页面上。 同步出现的预览以当前触点为起点，提前拖动只移动预览。出窗后继续移动超过系统触摸容差才能选择目标，直接松手或仅轻微抖动就取消。
+- `HoldMediaRegion` 在当前活动窗口按原触点判断。保留独立文字和控件，优先选取边界明确的图像、视频或有媒体标记的局部。视频只取可见的一帧。
+- 仅有图片文件名的自绘卡片需满足局部尺寸和宽高比要求。短边至少 72 dp，长边至多为短边的 3 倍，区域小于屏幕面积的 80%。纯文字控件、链接和狭长的文件名行不会因后缀被判成图片。受保护的控件或窗口不能通过文件名绕过限制。
+- 仅对具备文字形状的弱图像候选尝试本地识字。先检查输入、图文开关、应用规则、黑名单和识别项的可见性。待确认图片只保留在内存，不使用 Root 再次取图。
 
-#### 按住横拖与内容工具
+#### 内容工具
 
-- `quick_drag` 默认关闭。打开后，运行时使用无障碍取词，`normalCaptureMode` 仍保存原选择。模式切换导致旧手势失效。服务需要用户手动开启。横拖使用独立计时，不改原长按时间和容错。
-- `LongPressGestureDetector` 等待 250 ms，前期移出 8 dp 作废。随后 210 ms 内横移至少 12 dp 且水平位移至少为竖直位移的 1.6 倍才确认。竖移先达到 8 dp、静止超时或抬手，释放等待中的候选。确认和取词任一先到均可，抬手之后不接收迟到内容。确认前不截图、不阻止原页面。小窗挂载后在查询应用图标前尝试阻止背景滑动。单独设置仅边缘的应用仍需要靠边。
-- 横拖和三秒长按都由 `HoldOrigin` 从 DOWN 检查起手场景、所属应用和原始窗口。只读活动窗口，候选来源必须与根节点一致，须在 750 ms 内完成采样。横拖保留运动确认条件，确认前不取图。两者使用相同的媒体区域判断，普通图片和有边界的视频画面保留为图片。仅对文字形状的弱图像叶节点尝试本地识字。黑名单、权限、内容开关、受保护节点及隐藏识别项均有限制。
 - 图片菜单和暂存区共同使用未导出的 `ScanActivity`。透明窗口内的 `ModalBottomSheet` 高度约为可用区域的 54%，可滚动和下滑关闭。显式投放后一次解码，先用 ZXing 读取二维码，再用随包的 ML Kit 中文模型提取文字。两种结果都有时显示切换标签，各自可以编辑，单项失败仅重试失败项，取消后不再发布迟到结果。后台读图结束后统一回收位图。
 - `builtin:recognize` 统一控制识图扫码。旧的 `builtin:ocr` 和 `builtin:qr` 单独隐藏时只运行另一项，双隐藏迁移为隐藏组合入口。仅当用户明确重新启用组合入口时恢复两项。网页限定有域名、不含用户信息的 HTTP(S) 地址，须点按才打开。开启推荐后可为识别出的文字给出一项拨号、地图、日程或网页操作。
 - `DropTools` 从已授权的 Provider 获取一次性不可变 PendingIntent，目标固定为未导出的识别页、暂存区或应用选择器。识别页仅接收私有图片 URI，Google ML Kit 中文模型随包提供，ZXing 解析二维码，网页要再次点按。应用清单移除网络权限及数据传输后台组件。SDK 说明见 [ML Kit](https://developers.google.com/ml-kit/terms)。
-- 自定义动作用独立本地偏好保存，通过受限的设置 Bundle 字段 `custom_actions` 传入宿主。只接受 HTTPS 查询参数中的单个 `{text}`，原文经编码，匹配时无外部调用。内置推荐开关与用户自定义动作相互独立。
+- 自定义动作使用本地偏好 `custom_actions` 保存。只接受 HTTPS 查询参数中的单个 `{text}`，原文经编码，匹配时无外部调用。内置推荐开关与用户自定义动作相互独立。
 - `ShelfStore` 用私有 noBackupFilesDir 和原子索引保存最多 30 项，单条文字最多 64 KiB，单图最多 32 MiB，图片合计最多 128 MiB。导入 UUID 避免重复保存，容量不足时保留旧数据。未置顶项保留 7 天，取消置顶后重新计时。JobScheduler 按最早到期时间安排清理，模块启动和访问时补清。图片再分享时重新暂存，选择接收应用后才按配置决定是否产生公共副本。
 
 ### 7.8 设置兼容与版本迁移
 
-1.9.10 首次采用独立正式包名和证书，与旧测试包并存。旧包数据不会搬入新沙箱，Root、无障碍与 LSPosed 授权也需要按所选模式重新配置。下列设置兼容逻辑只针对同包升级。
+1.9.10 首次采用独立正式包名和证书，与旧测试包并存。设置、授权与暂存区无法跨包继承。1.9.12 可覆盖正式版 1.9.10 和 1.9.11。触发来源、手势和计时统一为无障碍长按 3 秒。旧规则中的 `EDGE` 和 `DRAG` 恢复跟随全局，保留禁用、图文限制、黑名单、固定项、隐藏项、顺序、别名、暂停和暂存数据。曾只依赖传送门的用户须手动开启无障碍。
 
-新增键都使用独立 SharedPreferences 键，并在缺失时回退到各自默认值。因此从 `1.5.x` 升级
-时仍是浅色、简洁样式、两种内容均启用、所有目标可见；Provider Bundle 同步携带完整配置，
-旧设置文件和旧会话不会因升级而改变行为。`1.7.41` 会将旧的 `text_copy_enabled`、
+沿用旧版隐藏项迁移逻辑。原 `text_copy_enabled`、
 `image_copy_enabled` 和共享的 `builtin:copy` 隐藏状态迁移为 `builtin:copy_text` 与
 `builtin:copy_image` 的独立可见性；下一次保存设置时会清除旧的两个开关键。
 
 ### 7.9 日志与诊断
 
-“设置 → 调试 → Debug”默认关闭。开启后可选系统日志或文件，三秒模式首页另显示最近一次长按结果。关闭时清空内存结果与待写队列，停止额外运行环境采集和分享结果探测。日志开关不改变服务授权，也不会重启进行中的手势。已写入的日志文件不会自动删除。
-`DragShare/Activation` 在每次检测结束时输出一行 `activation timing`，分别给出 Root 探测与框架
-binder 并发段、框架三问、`am startservice` 握手、注入等待、传送门 Root 等待各自耗时和总耗时；
-Root 未授权而提前结束时输出 `activation stopped at the root probe after …ms`。检测偏慢时先看这行，
-不要凭感觉猜是哪一段慢。
+“设置 → 调试 → Debug”默认关闭。开启后可选系统日志或文件。关闭时清空最近一次长按结果与待写队列，停止额外采集、日志写入和分享结果探测。不会自动删除用户已经保存的文件。正式 APK 保持系统级 `debuggable=false`。
 
-文件模式由模块和传送门进程各自通过其 root shell 追加到
-`/data/local/tmp/HyperDragShare/hyperdragshare.log`，目录权限为 root 专用。单进程写入超过
-`4 MiB` 时会轮转为 `hyperdragshare.1.log`。设置页的“导出日志”使用系统文件选择器，将当前
-root 文件复制到用户选择的位置，不需要扩大存储权限或公开 Provider URI。
-
-调试模式在模块/传送门进程启动、日志目的地切换和 root 输入探测时异步记录：模块与传送门版本、进程/UID、
-设备型号、系统版本、ABI、Xposed 框架标识（名称、版本与 API 等级）、可见的 LSPosed Manager 包版本、
-root `id`/`su -v`、`/proc/bus/input/devices`、`/dev/input` 列表与经脱敏的 `getevent -lp` 能力范围。原始事件仅保留类型和代码，不输出当前轴值、菜单触点、长按选中的文字、像素或完整分享 URI。
+- `HoldDiagnostics` 在内存保留一次持续至少 2 秒的手势结果、时间及持续时长。短按不覆盖结果。抬手与输入取消分开处理。
+- `LastAppExit` 仅在 Debug 打开且页面需要展示时读取本应用主进程上次退出的时间和原因分类。不会读取堆栈、详细描述、其他应用历史或原始日志。Android 13 的“用户请求停止”还可能包含应用更新，参见 [ApplicationExitInfo](https://developer.android.com/reference/android/app/ApplicationExitInfo#REASON_USER_REQUESTED)。单条退出记录无法确定系统开关关闭的原因。
+- 文件日志位于 `/data/local/tmp/HyperDragShare/hyperdragshare.log`，目录仅允许 Root 使用。单进程写入超过 `4 MiB` 时轮转。导出使用系统文件选择器。日志中不保留当前轴值、触点坐标、长按文字、像素或完整分享 URI。
 
 ## 8. 文字分享
 
@@ -799,15 +452,9 @@ flags: FLAG_ACTIVITY_NEW_TASK
 
 ## 9. 图片分享与“文件不存在”问题
 
-传送门中的 Bitmap 只存在于传送门进程内存，接收应用既不能读取这个对象，也不能读取传送门
-或模块的私有文件路径。直接传路径、`file://`，或只设置一个没有正确授权的
-`EXTRA_STREAM`，都会表现为“图片不存在”“读取失败”或接收端无内容。
+当前从活动窗口的目标区域取得 Bitmap。接收应用无法直接读取模块进程的对象或私有路径。分享时使用可读取的内容 URI、正确的 MIME 类型和授权，详见 9.2 和 9.3。
 
-JADX 对传送门 4.2.1 的复核结果是：`viewBitmap` 来源直接赋给静态 `sBitmap`；矩形截图编辑
-路径由 `RectScreenshot.getPartialBitmap()` 创建选区宽高的全不透明 Bitmap，再由
-`DrawShapeUtil.getResultBitmap()` 截取同一选区像素。`SaveImageUtils` 保存时把该 `sBitmap`
-原样传给 `BitmapUtils.saveBitmapToStorage()`，最终由 `FileUtils.cacheBitmap()` 直接压缩为
-PNG。保存阶段既不扫描/裁掉透明边，也不把裁剪结果拉伸回原分辨率。
+旧版曾对照传送门 4.2.1 的矩形截图流程。对方直接将选区像素压缩为 PNG，保存时不会重新缩放。此记录用于解释像素和兼容性取舍。
 
 旧模块产生“像素宽高相同，但右侧和下侧多出白边”的原因在 JPEG 转换阶段。ARGB Bitmap 的
 `hasAlpha()` 表示它支持 alpha，并不表示边缘实际透明；旧实现因此新建了同宽高白底 Canvas，
@@ -842,7 +489,7 @@ transaction 预算限制。Provider 对单个缓存文件设 `32 MiB` 上限。�
 
 ### 9.2 跨 UID 暂存
 
-Hook 代码运行在传送门进程，不能把图片留在传送门私有缓存后直接交给第三方。
+将局部图片交给外部应用时，不能只提供模块缓存的私有文件路径。
 `ImageStagingClient` 用 `ContentResolver.call()` 调用安装在模块 APK 中的
 `ShareImageProvider`。Provider 在模块 UID 的 `cache/shared-images/` 中先写 UUID `.tmp`，
 `fsync` 后原子重命名为 `.png`，返回：
@@ -911,19 +558,13 @@ authority 的能力 URI。没有发布副本时（默认设置，或共享集合
   任务推迟，但推迟期间用户也没在翻相册，而“下一次暂存”那条路径仍然存在，作为兜底。
 - 私有缓存文件仍按最后修改时间超过 24 小时清理并撤销授权，让接收端有足够时间延迟读取。
 
-“分享成功了就立刻删”做不到：模块无法观测到接收端读没读。副本由 MediaProvider 提供字节，模块
-自己的进程根本收不到读取事件（这也正是失败反馈里只有 `staged`/`getType`/`granted` 而没有
-`query`/`openFile` 的原因）；`ShareOutcomeProbe` 能确认的只是目标 Activity 到了前台，那是“跳转
-成功”，不是“字节已被读走”。真正贴近“这次分享结束了”的信号是接收端分享界面关闭，但那要求无障碍
-服务正在运行（传送门方式下模块跑在 Taplus 进程里，拿不到无障碍事件），而且部分应用在界面关闭后
-才真正上传，所以只能作为可选的提前清理，不能替代保留期。
+媒体副本由 MediaProvider 提供，模块无法确认接收端何时读取完毕。`ShareOutcomeProbe` 只能确认目标进入前台。部分应用在界面关闭后才上传，需要保留延迟读取时间。
 
 图片尚未暂存完成就松手时，会话保存待分享目标并提示“正在准备图片”；异步暂存完成后再启动
 目标应用，而不会丢掉这次落点。这条延迟路径额外需要一个锚点窗口：HyperOS 只在模块仍有悬浮
 窗附着时允许它启动 Activity，而落点发生时预览和菜单已经被移除，所以会话会在原位挂上一个
 1×1 透明且 `FLAG_NOT_TOUCHABLE` 的窗口（`drag-share-pending`）顶住这次启动，并在启动完成、
-暂存失败或 8 秒超时后立即移除。超时会提示“图片准备失败”。这个锚点故意不由
-`removeGestureViews()` 释放，否则传送门的 `onHostTaskCancelled` 拆除流程会先把它拿掉。
+暂存失败或 8 秒超时后立即移除。超时会提示“图片准备失败”。锚点单独管理，手势视图退出时暂时保留。
 
 ### 9.3 同时满足不同接收端
 
@@ -989,89 +630,43 @@ grant。URI 和文件实际存在，但 Provider 因调用 UID 不匹配拒绝�
 
 ## 10. 会话结束与资源清理
 
-- root ACTION_UP：先回放暂存的宿主 `cancelTask` / `257` 原方法，使传送门任务可再次触发；
-  随后更新最后落点、停止边缘滚动，并在预览/菜单/光效窗口仍附着时请求启动选中目标。普通预览
-  再以约 `160 ms` 淡出并略微缩小；现代预览由其独立窗口在约 `220 ms` 内淡出。无障碍服务在
-  HyperOS 上失去最后一个可见 `TYPE_ACCESSIBILITY_OVERLAY` 后可能被静默拒绝后台启动，因此外部
-  分享和文本分词都必须保持这个启动顺序。
-- ACTION_CANCEL：取消会话并使用同一预览淡出路径；Root 路径稳定生成 DOWN/MOVE/UP/CANCEL，停止输入
-  或多指介入绝不伪造会触发分享的 ACTION_UP。新的拖拽、窗口创建失败和服务销毁会立即移除尚未
-  动画结束的旧预览，避免两个悬浮窗短暂叠加。
-- 传送门服务销毁：停止输入线程和 `su cat` 进程，销毁当前会话。
-- 启动目标失败：记录公共运行时日志、撤销该目标的 URI grant，并显示“无法打开 <名称>”。
-- 命中图片“保存到本地”：无需等待暂存 URI，独立工作线程把会话原 Bitmap 以 PNG 写入
-  Pictures；成功或失败均回到主线程显示 Toast，不阻塞传送门的手势线程。
-- 命中“复制文本/复制图片”：文字立即写入剪贴板；图片等待同一暂存 URI 后写入图片 `ClipData`，成功或失败均显示 Toast。
-- 分享成功：文件保留到后续机会清理，便于目标应用延迟读取。
+- 收到 Root ACTION_UP 时先核对手指是否移出起拖容差，移动过程中是否已有高亮目标，抬手位置是否仍然命中同一个目标。命中才执行。抬手只做命中复核，不能替用户打开菜单或选中另一个目标。
+- 落点确定后停止边缘滚动，尽量在预览或菜单仍附着时请求启动目标，降低部分系统拦截后台启动的概率。图片尚未准备好时按 9.2 延迟处理。普通预览约 160 ms 淡出，现代预览约 220 ms 淡出。
+- ACTION_CANCEL、换指或丢帧不得转换为 UP。新会话、窗口创建失败和服务销毁均清理旧预览。中断、延迟回调和新手势要按手势号和来源处理，不能释放另一轮手势的图片或标记。
+- 启动失败会撤销对应授权并提示。保存图片由工作线程写 PNG 到 Pictures。复制文字直接写剪贴板，复制图片等暂存完成后写入 ClipData。暂存与公共副本按各自规则清理。
 
 ## 11. 无障碍内容获取
 
-`DragShareAccessibilityService` 不声明独立进程，并且只在当前模式为“无障碍”、屏幕可交互且
-设备未锁定时启动运行时。横屏默认保持 Root 输入运行时但拒绝创建长按识别，只有开启
-`accessibility_landscape_recognition_enabled` 才允许横屏识别。服务连接、输入流打开和首个完整 DOWN 通过 `AccessibilityRuntimeStatus` 更新。首页把它们和上一次权限检测结果合并。输入流打开后先显示“等待触摸，请轻点屏幕”，收到 DOWN 后显示“已收到触摸”，断连后撤销就绪状态。服务首个 DOWN 仍能启动手势，不依赖界面刷新。切换无障碍手势时若服务未启用，只提供系统设置入口。
+### 11.1 生命周期与窗口
 
-窗口事件只参与场景与手势有效性判断。物理触摸由 Root evdev 驱动。常规模式默认采用系统长按超时和移动容差。长按超时后才读取节点，空候选最多重试一次，受保护区域不重试。MOVE 在截图
-等待期间只更新最新手指位置；UP、CANCEL、模式切换、屏幕关闭或服务销毁都会使该 gestureId
-失效。预览和菜单继续是 `FLAG_NOT_TOUCHABLE`，无障碍模式仅将窗口类型切为
-`TYPE_ACCESSIBILITY_OVERLAY`。
+`DragShareAccessibilityService` 在连接时注册本地设置观察者和屏幕广播。锁屏或熄屏停止输入、取消识别、清理窗口并释放线程。解锁后按当前状态重建。部分系统先发送亮屏通知却没有发送 USER_PRESENT，后续窗口变化会再次核对锁定状态。解绑和销毁都清理观察者和运行时，重复调用安全。
 
-长按超时后，服务先依据窗口根节点包名过滤无障碍应用黑名单，再读取该窗口节点树；候选节点
-选出后按候选包名再次校验，避免异常窗口树绕过过滤。命中密码或启用保护的输入框、滑块、评分控件时，
-直接停止当前识别，不重试也不选取后方内容。只有预览已显示、Root 手势仍有效并启用背景锁时才
-尝试阻止背景滑动。最终分享仍只接受真实 root ACTION_UP。用户黑名单与动态内置黑名单一起生效：
-内置项包括当前默认 HOME 启动器（桌面）和当前默认输入法，均不写入可编辑集合，且随系统选择
-变化立即重新解析。黑名单过滤不在 `onAccessibilityEvent()` 中遍历节点或读取文字。
+XML 只订阅 `TYPE_WINDOW_STATE_CHANGED`、`TYPE_WINDOWS_CHANGED` 和 `TYPE_VIEW_SCROLLED`。事件回调只更新窗口变化序号、判断移除和焦点、核对运行条件。回调内不读取节点树、识别文字或截图。
 
-无障碍的长按超时默认取系统 `ViewConfiguration.getLongPressTimeout()`，用户可用设置页滑块覆盖为
-`250..1200 ms`。“长按容错”默认 `100%`，在 `50..200%` 范围内将原有
-`max(2 * scaledTouchSlop, 16 dp)` 容差等比缩小或放大；更高值更能容忍长按期间的细小位移。
-这两个参数变更时服务会取消当前手势并只重建无障碍 Root 运行时，使下一次 DOWN 立即使用新值；
-其他设置变更不为此重启输入源。
+- 内容锁定前的滚动或窗口变化会使旧结果失效。锁定后，同应用菜单不替换原图文。记录到原窗口编号时，原窗口移除立即取消。缺失编号时无法仅靠窗口移除判定同包切页。
+- 本应用发出的窗口通知只在当前预览确实存在并匹配覆盖层时放行。编号缺失时还要求原应用窗口仍有焦点，且窗口列表中有无障碍覆盖层。打开本应用设置页不能只因包名相同就放行。
+- 原应用窗口仍有焦点时，非焦点系统窗口、输入法或无障碍覆盖层的提示不会中断拖动。其他应用接管、无法确认的跨应用事件和原窗口关闭仍取消。
+- `onInterrupt` 表示中断无障碍反馈。尚未出窗的工作取消，已出窗的会话仍由真实输入或明确的取消事件结束。
 
-1.7.1 针对部分 HyperOS 设备补充了三项兼容处理：
+### 11.2 目标与图片
 
-- Controller 使用 `AccessibilityService` 自身的 Context 创建 WindowManager，而不是普通
-  application Context；这样 WMS 能以 `CREATE_ACCESSIBILITY_OVERLAY` AppOp 建立覆盖层。
-- 窗口根节点不再要求自身 bounds 必须包含触点。部分 ROM 的根 bounds 为空或只覆盖内容区，
-  但子节点 bounds 正常；窗口本身已通过 `AccessibilityWindowInfo` 过滤后再遍历。
-- 长按前的 touch slop 提高到系统值的两倍（至少 16 dp），减少 Root 坐标抖动造成的提前取消。
+长按取样只查询 `rootInActiveWindow`。先拦截模块自身、黑名单和禁用应用，再按当前手指坐标识别。候选来源必须与根节点包名一致。遍历最多 4000 个节点、64 层或约 120 ms。忽略不可见节点和密码内容，按设置跳过输入框、滑块、评分控件等区域。命中受保护内容时直接放弃。桌面与输入法按系统当前选择动态判断。
 
-这台实机的验证轨迹（2026-07-19，Android API 37）为：
+图片通过系统无障碍截图接口取样，按节点边界向内裁切，仅复制目标区域为软件 Bitmap，及时关闭系统缓冲区。受保护窗口、映射失败、手势过期或提前松手时放弃。不会改用整屏分享或 Root 再次截图。预览使用绑定服务的 Context 和不可触摸的无障碍悬浮窗口，不需要普通悬浮窗授权。
 
-```text
-gesture=9  selected=TEXT bounds=98 1678 1122 1886
-gesture=10 selected=IMAGE_REGION bounds=65 867 360 1590
-gesture=10 screenshot captured size=301x729
-overlay added kind=TEXT/IMAGE
-```
+### 11.3 系统开关关闭
 
-覆盖层由系统记录为 `appop=CREATE_ACCESSIBILITY_OVERLAY`、
-`type=ACCESSIBILITY_OVERLAY`、`NOT_FOCUSABLE|NOT_TOUCHABLE`，不需要
-`SYSTEM_ALERT_WINDOW` 或“在其他应用上层显示”授权。诊断轨迹仅保存在应用私有的
-`files/accessibility-trace.log`，只记录手势状态、坐标、区域和异常类型，不保存文字或像素。
+系统开关、服务连接、触摸输入分别观测。应用不调用 `disableSelf()`，不持有 `WRITE_SECURE_SETTINGS`，也不使用 Root 修改无障碍授权。开关关闭时需要用户重新开启。连接中断、锁屏暂停输入或开关关闭是三项可以独立观察的状态。
 
-1.7.2 修复图片“保存到本地”成功但看不到 Toast 的问题：保存过程中不再额外排队“正在保存
-图片”，每次显示前取消上一条 Toast，且最终成功/失败提示使用应用 Context 和较长显示时长。
-1.7.3 进一步处理该设备对后台 Service 系统 Toast 全部抑制的情况：所有 DragShare 提示统一
-使用不可触摸的临时 overlay 文本层；无障碍模式使用 `TYPE_ACCESSIBILITY_OVERLAY`，传送门模式
-使用 `TYPE_SYSTEM_DIALOG`，系统 Toast 仅作为失败回退。保存文件和命名规则不变。
-1.7.4 新增按来源分流的应用黑名单：传送门跳转其 root 启动的原生页面，无障碍提供可搜索的
-本地应用页；默认锁定当前桌面和默认输入法，并新增默认关闭的横屏识别开关。
-1.7.5 为无障碍模式新增可调长按时间和识别灵敏度，默认保持系统长按时间和原有移动容差。
+[Android 15 系统实现](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/accessibility/java/com/android/server/accessibility/AccessibilityManagerService.java#L763-L789)在处理强行停止时会从已启用列表中移除相关服务。厂商的任务清理方式可能不同。只有用户反馈开关关闭，尚无可确认此次原因的设备记录。[小米自启动](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=1624)和省电限制值得检查，调整后仍需手动恢复关闭的开关。
 
-节点遍历会忽略模块自身覆盖层、不可见/越界/密码节点和非默认显示器窗口，最多读取 4000 个节点、
-64 层或约 120 ms。分类先处理输入框和文字，再处理 WebView 暴露子节点，最后才处理显式
-`ImageView` 或受 20 dp 和文字覆盖过滤约束的通用非文字叶子。日志只记录手势号、阶段和候选计数，
-不记录文字、描述、图片像素或完整 capability URI。
-
-图片在显示悬浮预览前由 `AccessibilityService.takeScreenshot()` 取得，复制目标区域为软件 `ARGB_8888` 位图后关闭缓冲区。横拖和三秒手势只取精确边界，禁止 Root 再次截图。无障碍边缘和旧版普通触发仍扩展 1 dp，只有系统内部错误才尝试原有 Root 回退。无法可靠映射、遇到受保护窗口或提前抬手都会取消，不退回整屏分享。
 
 ## 12. 构建与验证
 
 在工程根目录执行以下命令。当前本地使用 JDK 21，编译目标为 JVM 17。
 
 ```powershell
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
 APK 输出：
@@ -1093,78 +688,28 @@ $apk.Dispose()
 负责把 `java_init.list` 的内容同步成混淆后的名字，因此发布前要跑一次 release 并确认该文件里写的是
 混淆后的入口类（当前为一个短名），而不是空文件或被删掉。
 
-当前 296 个单元测试中，Robolectric 用例默认运行于 API 35，加载合并后的资源，并使用空白 Application 隔离框架注册与后台任务。`ScanSheetTest` 在 320 × 680 dp、两倍字号的模拟窗口中连续打开两次半屏面板，检查有效点击范围、二维码和文字的双向切换、第二项到达时的已有选择和高度。未模拟真实键盘或厂商动画。
+默认测试合计 319 项，其中 49 项为普通 JVM 用例，270 项由 Robolectric 在 API 35 下运行。额外验证时使用相同的应用源码，在独立目录将 Android 用例改到 API 33、34 各运行一次。两组结果均检查失败、错误和跳过数量。模拟框架无法替代 HyperOS 真机、实际 Root 设备或已注入的传送门。
 
-测试覆盖触摸设备筛选、触摸事件顺序、换指及丢帧取消、窗口变化、取图错误、Debug 关闭、三秒长按、末段起拖和首页反馈、菜单遮挡前的内容保留、手动重启传送门、横拖分流、系统栏边界、局部识字范围、二维码解码、动作模板、暂存及清理、
-精简菜单、图文独立排序、固定和最近记录、缓存、更多选择器、文字推荐、
-小窗位移与方向、暂停到期、输入控件保护、冷启动接管、迟到回调、
-回退超时、待显示图片释放和原有功能，包括当前版本注入握手与限定服务启动命令、检测项的来源顺序/“检测中”占位/
-传送门未运行与未注入的区分/状态卡来源文案、传送门原浮窗在模块预览挂窗前的
-抑制、底部触发边界、左右滚动方向、边缘深度速度渐变、
-预览位置夹取、流光进度与项目缩放、近手方向映射、环形菜单左右触发/贴边半圆/自然项目顺序、
-新增外观设置和现代原生局部模糊参数的默认值/范围裁剪、原生 Window 局部模糊的圆角背景/降级判定、现代预览按文字与图片尺寸自适应并限制为屏宽三分之一、独立 Compose 悬浮窗的 ViewTree owner 传递、原始坐标与旋转映射、
-触摸设备发现、握手只读传送门自己的 provider 而不碰其他组件、作用域不含传送门时注入行优先判为未注入、传送门在跑但没装载模块时判未注入而不是未运行、
-版本不匹配的上报仍会记下发出它的进程号（据此区分旧版本仍在运行与未注入）、传送门未安装时直接探测返回“问不出来”
-而不是“未授权”、每份 root 上报都推进复核序号（同值也算，纯注入上报不算）、设备中途打开时对已按下手势的接管（含未武装时不接管、只接管一次、接管后第二指
-仍然取消）、传送门 root 未授权是一个答案而不是缺报告、UUID URI 解析、MediaStore 首选 URI 与私有 authority 的识别、共享副本只从模块自己的暂存 URI 发布、共享集合不可用时保留私有 URI、存放位置默认模块目录且未知值归一到它、设置默认值/范围/内容开关/目标规则以及本地图片时间文件名；
-新增测试还覆盖内容获取模式迁移、evdev DOWN/MOVE/UP/CANCEL、长按异步失效、节点文字/图片
-候选优先级、截图区域的扩边/缩放/夹取、日志等级/保存位置的 Provider Bundle 同步，以及背景锁开关的 Provider Bundle 同步、root 服务返回
-解析、当前 ROM DEX 的动态 Binder 事务解析与 `InputMonitor` 释放。API 102 迁移新增的覆盖是
-`PortalReflect` 的缺类返回 `null`、沿父类查找私有实例字段与静态字段、按实参形状缓存重载（含装箱
-基本类型）、拒绝把继承来的方法当 Hook 目标，以及检测项在框架未回应时不显示框架行、作用域外与
-旧版本各自给出的结论。传送门私有 Hook、WindowManager、root evdev、InputMonitor 权限、Miuix
-页面视觉效果和第三方应用分享仍必须实机验证。
+| 重点 | 测试入口 |
+| --- | --- |
+| 唯一手势、预取时序与升级设置 | `DragModeTest`、`HoldDragTest`、`LongPressGestureDetectorTest`、`HoldDragSettingsTest` |
+| 图片文件名、原生菜单、跟手与真实松手 | `HoldMediaRegionTest`、`HoldDragServiceTest`、`DragPreviewSessionTest`、`EdgeGestureTest` |
+| 系统开关、解绑、磁贴和输入清理 | `AccessibilityHealthTest`、`DragShareTileServiceTest`、`ActivationChecksTest`、`EvdevTouchParserTest` |
+| 重复浮卡和手动重启 | `PortalHostFloatWindowSuppressionTest`、`PortalRestartTest` |
+| 半屏识图、扫码与图标 | `ScanSheetTest`、`ImageRecognitionTest`、`LocalScannerTest`、`ActionIconTest` |
 
-打开 Debug 并选择系统日志后，可用以下命令查看。
+[正式发布工作流](../.github/workflows/release.yml) 在主线推送后构建，独立签名并核对正式包名、证书、对齐、模块入口和作用域。Release 只附一个签名 APK。
 
-```powershell
-adb logcat -c
-adb logcat -v time | Select-String "DragShare|AndroidRuntime"
-```
+### 12.1 真机复测
 
-关键正常日志顺序大致为：
+按[任务台账](tasks.md)中的 HD-24、HD-11 和 HD-20 复测。先观察首页三项状态。按住普通文字和带文件名的图片 3 秒，移动跨过中央、移出菜单再进入，分别尝试在目标内外松手。再验证原窗口关闭、系统浮层、熄屏和解锁。录屏没有窗口事件时，只记录可见现象。
 
-```text
-DragShare/RootInput: ready device=...
-DragShare/Taplus: root input is authoritative; ignoring MIUI motion events
-DragShare/UI: preview shown kind=... chars=... image=...
-DragShare/UI: input source=root first=ACTION_DOWN
-DragShare/UI: menu shown ...
-DragShare/UI: gesture summary source=root kind=... events=... durationMs=... image=ready target=...
-DragShare/UI: gesture finished source=root ...
-DragShare/Taplus: replayed host call=...
-DragShareProvider: staged format=png bytes=...
-DragShareProvider: shared copy skipped location=module
-DragShare/Share: intent image source=module ... grant=true
-DragShare/Share: startActivity returned target=...
-DragShare/Share: share outcome expected=... foreground=yes ...
-```
-
-输入流打开后的前两帧只输出 evdev 事件类型和代码，之后
-只对非 MOVE 事件输出 `decoded <action> frames=N rotation=R`；`MiuiMotionSource` 和
-`PortalHooks` 的分发日志同样只保留非 MOVE 事件与指针数。取而代之的是每阶段一条语义行：
-`preview shown` 带文字长度与图片尺寸，`gesture summary` 带输入来源、事件数、时长、菜单侧、
-图片状态（`n/a`/`pending`/`ready`）和落点目标，图片链路带
-`staged`→`shared copy`→`intent image`→`startActivity returned`→`share outcome`。
-
-若再次出现“移动一点就消失”，先查结束日志来自 `root`、`miui`、control 还是 host cancel；不要
-先假定是 WindowManager 限制。若图片失败，按
-`staged -> shared copy -> intent image -> startActivity returned -> share outcome -> open` 顺序判断
-是压缩/暂存、共享副本、Intent 构造、启动还是接收端读取问题：`shared copy skipped location=module`
-是默认设置下的正常行为，`shared copy created=false` 才说明用户已切到公共目录但 MediaStore 副本
-没写成功、本次退回了私有 URI；`share outcome foreground=no` 说明启动被静默否决；接收端报
-“资源不存在”而日志里完全没有 `query`/`openFile`，说明它根本没访问模块 Provider，这类设备需要
-把存放位置改成公共目录（为什么只有部分设备如此仍未查明）。若同一应用只能触发一次，检查每次
-真实 UP 后是否同时出现 `deferred host call` 和 `replayed host call`；永久吞掉 `257` 会让
-传送门的 `sIsTaskFinished` 保持旧状态，只能靠焦点切换重置。选择文件日志后，可在“设置 → 调试”中导出。
-对大屏输入异常，优先查看 `RootInput: ready` 后是否出现 `decoded ACTION_DOWN`，以及同一文件中
-`DragShare/Diagnostics` 的候选节点、`/dev/input` 和 `getevent -lp` 转储。
+需要排查时短暂开启 Debug，优先查看首页最近一次长按与上次进程退出。核对时间、结果类别、服务开关、连接和输入状态即可，无须提交原文、原图、触点或完整日志。重新关闭 Debug 后检查诊断项隐藏，额外采集停止。
 
 ## 13. 已知限制
 
-- 跟手输入的可靠路径需要 root；MIUI 回退是否可用取决于 ROM。
-- 默认旁路读取不消费原页面手势，因此原页面仍可能滚动；背景锁开关依赖 ROM 的输入 Binder
-  是否仍提供可由 root 调用的取消接口，不保证所有设备都能生效。
+- 同一次触摸的全局跟手需要本应用 Root 和无障碍服务。系统开关关闭后需用户重新开启。
+- 默认旁路读取保留原页面触摸，页面可能滚动或弹出原生菜单。阻止背景滑动的可用性取决于 ROM。
 - 流光样式使用 Canvas 重建 `glow_effect.coz` 的视觉层，素材本身属于参考 APK，未复制进模块；
 - 环形样式的纵向跨度以 `300 dp`、项目半径以 `112 dp`、项目尺寸以 `68 dp` 做屏幕自适应；
   屏幕内横向深度仅约跨度的一半。MCP 资源表在当前 JADX 会话不可导出，因此没有复制 Oplus 私有 drawable。
@@ -1174,11 +719,7 @@ DragShare/Share: share outcome expected=... foreground=yes ...
 - 当前按第一个有效 MT slot 跟踪，不保证复杂多指切换体验。
 - 内置保存、外部分享和图片剪贴板都使用原尺寸 PNG；跨 UID 缓存的单文件上限为 `32 MiB`，
   超限时会失败，不会静默改成 JPEG 或降采样。
-- 传送门私有类和字段绑定 4.2.1，升级传送门后可能需要重新适配。
-- 只支持 libxposed API 102。只实现 API 101 及更早版本的框架不会加载本模块，此时只能使用无障碍
-  内容获取方式。
-- `getRunningTargets()` 是框架的诊断接口，不保证每个实现都提供；不提供时注入状态退回 Provider
-  握手，首页检测会重新变慢到十几秒。
+- 可选的传送门去重适配 4.2.1，要求 libxposed API 102 和匹配的作用域。宿主私有接口变化、浮卡已出现或本次未取得内容时，原浮卡可能显示。
 - Provider 的能力 URI 优先兼容分享中继；完整 URI 在缓存清理前应被视为可读取凭证。
 - 少数设备上接收方会把私有能力 URI 报成“资源不存在”，原因未查明；这些用户需要把“图片存放位置”
   改成公共目录。开启后，真正把图片交给别的应用（分享或复制到剪贴板）时会在共享媒体集合

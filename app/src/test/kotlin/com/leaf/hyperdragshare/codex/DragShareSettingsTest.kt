@@ -20,7 +20,7 @@ class DragShareSettingsTest {
 
         assertEquals(DragShareSettings.COLOR_LIGHT, settings.colorMode)
         assertEquals(
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
+            DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY,
             settings.contentCaptureMode,
         )
         assertEquals(DragShareSettings.STYLE_MODERN, settings.uiStyle)
@@ -94,8 +94,8 @@ class DragShareSettingsTest {
         )
         assertEquals(DragShareSettings.LOG_LEVEL_DISABLED, settings.logLevel)
         assertEquals(DragShareSettings.LOG_DESTINATION_SYSTEM, settings.logDestination)
-        assertEquals(650, settings.resolveAccessibilityLongPressTimeoutMillis(650))
-        assertEquals(1f, settings.accessibilityTouchSlopMultiplier(), 0f)
+        assertEquals(250L, LongPressGestureDetector.PREFETCH_MS)
+        assertEquals(3000L, LongPressGestureDetector.HOLD_DURATION_MS)
         assertFalse(
             settings.isAccessibilityRecognitionEnabledForOrientation(
                 Configuration.ORIENTATION_LANDSCAPE,
@@ -126,7 +126,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
             false,
             LinkedHashSet<String>(),
             DragShareSettings.DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
@@ -157,7 +156,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
             false,
             LinkedHashSet<String>(),
             DragShareSettings.DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
@@ -240,7 +238,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
             false,
             LinkedHashSet<String>(),
             DragShareSettings.DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
@@ -320,7 +317,7 @@ class DragShareSettingsTest {
     }
 
     @Test
-    fun portalSettingsRetainSimpleMenuBackgroundOpacity() {
+    fun providerSettingsRetainSimpleMenuBackgroundOpacity() {
         val settings = DragShareSettings(
             DragShareSettings.COLOR_LIGHT,
             DragShareSettings.STYLE_SIMPLE,
@@ -337,12 +334,11 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
         )
 
         val portalSettings = DragShareSettings.fromBundle(settings.toBundle())
 
-        assertTrue(portalSettings.isPortalCaptureMode())
+        assertTrue(portalSettings.isAccessibilityCaptureMode())
         assertEquals(
             DragShareSettings.MIN_SIMPLE_MENU_OPACITY_PERCENT,
             portalSettings.simpleMenuOpacityPercent,
@@ -451,7 +447,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY,
             true,
             LinkedHashSet(listOf("pkg.accessibility.blacklisted")),
             700,
@@ -468,7 +463,6 @@ class DragShareSettingsTest {
         assertTrue(settings.isAccessibilityPackageBlacklisted("pkg.accessibility.blacklisted"))
         assertEquals(700, settings.accessibilityLongPressTimeoutMillis)
         assertEquals(150, settings.accessibilityRecognitionSensitivityPercent)
-        assertEquals(1.5f, settings.accessibilityTouchSlopMultiplier(), 0f)
         assertEquals(
             DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY,
             DragShareSettings.fromBundle(settings.toBundle()).contentCaptureMode,
@@ -511,7 +505,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
             false,
             LinkedHashSet<String>(),
             DragShareSettings.DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
@@ -593,7 +586,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY,
             false,
             LinkedHashSet<String>(),
             Int.MIN_VALUE,
@@ -611,29 +603,11 @@ class DragShareSettingsTest {
     }
 
     @Test
-    fun invalidCaptureModesMigrateToPortal() {
-        val settings = DragShareSettings(
-            DragShareSettings.COLOR_LIGHT,
-            DragShareSettings.STYLE_SIMPLE,
-            DragShareSettings.DEFAULT_EDGE_TRIGGER_DP,
-            DragShareSettings.DEFAULT_SCROLL_SPEED_DP_PER_SECOND,
-            false,
-            true,
-            true,
-            DragShareSettings.DEFAULT_SIMPLE_MENU_POSITION,
-            DragShareSettings.DEFAULT_SIMPLE_MENU_OPACITY_PERCENT,
-            DragShareSettings.DEFAULT_SIMPLE_MENU_CORNER_RADIUS_DP,
-            DragShareSettings.DEFAULT_SIMPLE_MENU_EDGE_DISTANCE_DP,
-            DragShareSettings.DEFAULT_ICON_OPACITY_PERCENT,
-            true,
-            LinkedHashSet<String>(),
-            emptyList(),
-            99,
-        )
-        assertTrue(settings.isPortalCaptureMode())
-
-        val oldBundle = Bundle()
-        assertTrue(DragShareSettings.fromBundle(oldBundle).isPortalCaptureMode())
+    fun invalidAndMissingCaptureModesDoNotReactivateThePortal() {
+        for (bundle in listOf(null, Bundle(), Bundle().apply { putInt("content_capture_mode", 99) })) {
+            assertTrue(DragShareSettings.fromBundle(bundle).isAccessibilityCaptureMode())
+        }
+        assertTrue(DragShareSettings.readFromProvider(null).isAccessibilityCaptureMode())
     }
 
     @Test
@@ -700,7 +674,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
             false,
             LinkedHashSet<String>(),
             DragShareSettings.DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,
@@ -739,7 +712,6 @@ class DragShareSettingsTest {
             true,
             LinkedHashSet<String>(),
             emptyList(),
-            DragShareSettings.CONTENT_CAPTURE_PORTAL,
             false,
             LinkedHashSet<String>(),
             DragShareSettings.DEFAULT_ACCESSIBILITY_LONG_PRESS_TIMEOUT_MILLIS,

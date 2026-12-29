@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.view.Display
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -54,15 +53,19 @@ class DragShareAccessibilityService : AccessibilityService() {
                         TAG,
                         "restarting unavailable Root input attempt=" + rootRestartCount,
                     )
+                    // A late EOF or CANCEL from this reader must not touch the next session.
+                    rootTouchSource = null
                     source.stop()
-                    mainHandler.postDelayed({
-                        if (runtimeStarted && rootTouchSource === source && !source.isReady()) {
-                            source.start()
-                        }
-                    }, 250L)
+                    captureSource?.cancel()
+                    startInput()
                 }
             }
-            mainHandler.postDelayed(this, if (ready) 1_000L else 400L)
+            val delay = when {
+                ready -> 1_000L
+                rootRestartCount >= MAX_ROOT_RESTARTS -> ROOT_RETRY_DELAY_MILLIS
+                else -> 400L
+            }
+            mainHandler.postDelayed(this, delay)
         }
     }
 
@@ -79,13 +82,9 @@ class DragShareAccessibilityService : AccessibilityService() {
     private var rootRestartCount = 0
     private var lastReportedRootReady = false
     private var runtimeStarted = false
-    private var runtimeQuickDrag = false
-    private var runtimeHoldDrag = false
-    private var runtimeLongPressTimeoutMillis = Int.MIN_VALUE
-    private var runtimeRecognitionSensitivityPercent = Int.MIN_VALUE
-    private var rootTouchSource: RootTouchSource? = null
+    @Volatile private var rootTouchSource: RootTouchSource? = null
     private var controller: DragShareController? = null
-    private var captureSource: AccessibilityContentCaptureSource? = null
+    @Volatile private var captureSource: AccessibilityContentCaptureSource? = null
     private var classifierExecutor: ExecutorService? = null
     private var screenshotter: AccessibilityScreenshotter? = null
 
@@ -107,21 +106,25 @@ class DragShareAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) {
-            return
-        }
+        if (event == null) return
         val type = event.eventType
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName == packageName &&
-            controller?.isActive() == true && isPreviewOverlay(event.windowId)
-        ) return
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && screenReceiver != null && screenInteractive) {
+            // Some builds deliver SCREEN_ON while the keyguard is still up, or omit USER_PRESENT.
+            // A later window announcement is enough to re-check the lock, without reading any node.
+            if (!runtimeStarted && !isDeviceLocked()) startRuntime()
+            else if (controller?.hasGesture() == true && isDeviceLocked()) stopRuntime()
+        }
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
             sceneGeneration++
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                captureSource?.onWindowChanged(event.packageName?.toString())
+                val pkg = event.packageName?.toString()
+                captureSource?.onWindowChanged(pkg) { held ->
+                    isTransientWindow(held, event.windowId, pkg == packageName)
+                }
             }
         }
-        // A menu can come and go over a still-valid original. Only removal of the
-        // original window itself invalidates a hold within the same application.
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
             event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
         ) {
@@ -129,35 +132,62 @@ class DragShareAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Our own dialog can announce itself after show(). Check only window metadata,
-    // never an event's node tree. A normal activity in this same package still cancels.
-    private fun isPreviewOverlay(id: Int): Boolean {
-        if (id < 0) return false
+    // A pane announcement does not necessarily mean that another app took focus.
+    // Only look up window metadata on a conflicting announcement after the original froze.
+    private fun isTransientWindow(held: HoldOrigin, id: Int, own: Boolean): Boolean {
+        if (!screenInteractive || isDeviceLocked()) return false
         val current = try {
             windows
         } catch (_: RuntimeException) {
             return false
         } ?: return false
         return try {
-            current.any { it.id == id && it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            val announced = current.firstOrNull { id >= 0 && it.id == id }
+            val preview = controller?.isActive() == true && own
+            if (preview && announced?.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                return true
+            }
+            val originalFocused = current.any {
+                held.ownsWindow(it.id) && it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+            }
+            if (!originalFocused || current.any { it.isFocused && !held.ownsWindow(it.id) }) return false
+            when (announced?.type) {
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD,
+                AccessibilityWindowInfo.TYPE_SYSTEM,
+                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> true
+                null -> preview && id < 0 && current.any {
+                    it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                }
+                else -> false
+            }
+        } catch (_: RuntimeException) {
+            false
         } finally {
             current.forEach { recycleWindow(it) }
         }
     }
 
     override fun onInterrupt() {
-        val source = captureSource
-        source?.cancel()
-        val activeScreenshotter = screenshotter
-        activeScreenshotter?.cancelAll()
+        // Android interrupts accessibility feedback, not the authoritative touch stream.
+        // Drop work that hasn't been shown yet. A confirmed drag still ends on UP/CANCEL.
+        if (controller?.isActive() != true) captureSource?.cancel()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        disconnect()
+        super.onDestroy()
+    }
+
+    private fun disconnect() {
         unregisterSettingsObserver()
         unregisterScreenReceiver()
         stopRuntime()
         AccessibilityRuntimeStatus.setConnected(false)
-        super.onDestroy()
     }
 
     fun isAccessibilityCaptureEnabled(): Boolean {
@@ -188,66 +218,44 @@ class DragShareAccessibilityService : AccessibilityService() {
             return null
         }
         val settings = DragShareSettings.readLocal(this)
-        val roots = rootsAtPoint(x, y, settings)
-        trace("gesture=" + gestureId + " roots=" + roots.size)
-        for (windowRoot in roots) {
-            try {
-                origin?.trackWindow(gestureId, windowRoot.root.windowId)
-                val source = windowRoot.root.packageName?.toString()
-                if (AppRule.resolve(settings, source) == AppRule.OFF) {
-                    return AccessibilityCandidateSelector.Selection(null)
-                }
-                if (settings.usesDragOverride && source.isNullOrBlank()) {
-                    return AccessibilityCandidateSelector.Selection(null)
-                }
-                val snapshots = snapshotTree(windowRoot.root, windowRoot.layer)
-                if (AccessibilityCandidateSelector.isProtectedControl(
-                        snapshots, x, y, settings.accessibilitySkipEditableControls,
-                    )
-                ) {
-                    trace("gesture=" + gestureId + " skipped protected control")
-                    return AccessibilityCandidateSelector.Selection(null)
-                }
-                val screen = screenSize()
-                val classifier = AccessibilityNodeClassifier(
-                    resources.displayMetrics.density,
-                    screen[0],
-                    screen[1],
+        // Only the active root can supply the held content. Never look through a blocked foreground.
+        val root = try {
+            rootInActiveWindow
+        } catch (_: RuntimeException) {
+            null
+        } ?: return null
+        try {
+            val source = root.packageName?.toString()
+            if (source.isNullOrBlank() || source == packageName || AppRule.resolve(settings, source) == AppRule.OFF ||
+                AccessibilityBlacklist.isBlocked(this, settings, source)
+            ) return AccessibilityCandidateSelector.Selection(null)
+
+            origin?.trackWindow(gestureId, root.windowId)
+            val snapshots = snapshotTree(root, Int.MAX_VALUE)
+            if (AccessibilityCandidateSelector.isProtectedControl(
+                    snapshots, x, y, settings.accessibilitySkipEditableControls,
                 )
-                val buckets = classifier.classify(snapshots)
-                val selection = QuickDragRegion.select(
-                    AccessibilityCandidateSelector.select(buckets, x, y),
-                    snapshots, x, y, screen[0], screen[1], resources.displayMetrics.density, settings,
-                )
-                if (selection != null && selection.candidate == null) {
-                    return selection
-                }
-                DragShareLog.i(
-                    TAG,
-                    "gesture=" + gestureId +
-                        " nodes=" + snapshots.size +
-                        " candidates=" + buckets.candidateCount(),
-                )
-                if (selection != null) {
-                    val candidate = selection.candidate
-                    if (settings.usesDragOverride && candidate?.sourcePackage != source) {
-                        return AccessibilityCandidateSelector.Selection(null)
-                    }
-                    if (AccessibilityBlacklist.isBlocked(this, settings, candidate?.sourcePackage)) {
-                        trace("gesture=" + gestureId + " candidate skipped blacklist")
-                        continue
-                    }
-                    trace("gesture=" + gestureId + " selected=" + candidate?.kind)
-                    return selection
-                }
-            } catch (error: Throwable) {
-                DragShareLog.w(TAG, "gesture=" + gestureId + " window snapshot failed", error)
-            } finally {
-                recycleNode(windowRoot.root)
+            ) {
+                trace("gesture=$gestureId skipped protected control")
+                return AccessibilityCandidateSelector.Selection(null)
             }
+            val screen = screenSize()
+            val density = resources.displayMetrics.density
+            val buckets = AccessibilityNodeClassifier(density, screen[0], screen[1]).classify(snapshots)
+            val selection = QuickDragRegion.select(
+                AccessibilityCandidateSelector.select(buckets, x, y),
+                snapshots, x, y, screen[0], screen[1], density, settings,
+            )
+            val candidate = selection?.candidate ?: return selection
+            if (candidate.sourcePackage != source) return AccessibilityCandidateSelector.Selection(null)
+            trace("gesture=$gestureId selected=${candidate.kind} nodes=${snapshots.size}")
+            return selection
+        } catch (error: RuntimeException) {
+            DragShareLog.w(TAG, "gesture=$gestureId window snapshot failed", error)
+            return null
+        } finally {
+            recycleNode(root)
         }
-        trace("gesture=" + gestureId + " no candidate")
-        return null
     }
 
     private fun applyMode() {
@@ -262,12 +270,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         if (runtimeStarted) {
             return
         }
-        val settings = DragShareSettings.readLocal(this)
         runtimeStarted = true
-        runtimeQuickDrag = settings.quickDrag
-        runtimeHoldDrag = settings.holdDrag
-        runtimeLongPressTimeoutMillis = settings.accessibilityLongPressTimeoutMillis
-        runtimeRecognitionSensitivityPercent = settings.accessibilityRecognitionSensitivityPercent
         rootNotReadySince = 0L
         rootRestartCount = 0
         lastReportedRootReady = false
@@ -282,33 +285,35 @@ class DragShareAccessibilityService : AccessibilityService() {
             OverlayWindowPolicy.accessibility(),
         )
         controller = activeController
-        val activeScreenshotter = AccessibilityScreenshotter(this, executor, exactRegion = settings.usesDragOverride)
+        val activeScreenshotter = AccessibilityScreenshotter(this, executor, exactRegion = true)
         screenshotter = activeScreenshotter
-        val input = RootTouchSource(
-            applicationContext,
-        ) { action, x, y, eventTime ->
-            if (action == MotionEvent.ACTION_DOWN ||
-                action == MotionEvent.ACTION_UP ||
-                action == MotionEvent.ACTION_CANCEL
-            ) {
-                trace("root action=" + MotionEvent.actionToString(action))
-            }
-            val source = captureSource
-            source?.onPointerEvent(action, x, y, eventTime)
-        }
-        rootTouchSource = input
         captureSource = AccessibilityContentCaptureSource(
             this,
             activeController,
-            input::isReady,
+            { rootTouchSource?.isReady() == true },
             executor,
             activeScreenshotter,
         )
-        input.start()
+        startInput()
         mainHandler.removeCallbacks(rootReadyReporter)
         mainHandler.post(rootReadyReporter)
         DragShareLog.i(TAG, "accessibility runtime started")
         trace("runtime started")
+    }
+
+    private fun startInput() {
+        val target = captureSource ?: return
+        lateinit var input: RootTouchSource
+        input = RootTouchSource(applicationContext) { action, x, y, eventTime ->
+            if (rootTouchSource === input && captureSource === target) {
+                if (action != MotionEvent.ACTION_MOVE) {
+                    trace("root action=" + MotionEvent.actionToString(action))
+                }
+                target.onPointerEvent(action, x, y, eventTime)
+            }
+        }
+        rootTouchSource = input
+        input.start()
     }
 
     private fun stopRuntime() {
@@ -317,8 +322,6 @@ class DragShareAccessibilityService : AccessibilityService() {
             return
         }
         runtimeStarted = false
-        runtimeLongPressTimeoutMillis = Int.MIN_VALUE
-        runtimeRecognitionSensitivityPercent = Int.MIN_VALUE
         rootNotReadySince = 0L
         rootRestartCount = 0
         lastReportedRootReady = false
@@ -341,96 +344,6 @@ class DragShareAccessibilityService : AccessibilityService() {
         activeController?.destroy()
         DragShareLog.i(TAG, "accessibility runtime stopped")
         trace("runtime stopped")
-    }
-
-    private fun rootsAtPoint(
-        x: Float,
-        y: Float,
-        settings: DragShareSettings,
-    ): List<WindowRoot> {
-        val result = ArrayList<WindowRoot>()
-        val seen = HashSet<String>()
-        var activeRoot: AccessibilityNodeInfo? = null
-        try {
-            activeRoot = rootInActiveWindow
-            addRootIfUsable(result, seen, activeRoot, Int.MAX_VALUE, settings)
-        } catch (ignored: Throwable) {
-            recycleNode(activeRoot)
-        }
-        // Never sample a window behind a blocked, empty or unavailable foreground app.
-        if (settings.usesDragOverride) return result
-        var windows: List<AccessibilityWindowInfo?>?
-        try {
-            windows = getWindows()
-        } catch (ignored: Throwable) {
-            windows = null
-        }
-        if (windows != null) {
-            for (window in windows) {
-                var root: AccessibilityNodeInfo? = null
-                try {
-                    if (window == null ||
-                        window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
-                    ) {
-                        continue
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                        window.displayId != Display.DEFAULT_DISPLAY
-                    ) {
-                        continue
-                    }
-                    val bounds = Rect()
-                    window.getBoundsInScreen(bounds)
-                    if (!contains(bounds, x, y)) {
-                        continue
-                    }
-                    root = window.root
-                    var layer = window.layer
-                    if (window.isActive) layer += 1_000_000
-                    if (window.isFocused) layer += 100_000
-                    addRootIfUsable(result, seen, root, layer, settings)
-                    root = null
-                } catch (ignored: Throwable) {
-                    // One broken window must not cancel the full capture.
-                } finally {
-                    recycleNode(root)
-                    recycleWindow(window)
-                }
-            }
-        }
-        sortWindowRoots(result)
-        return result
-    }
-
-    private fun addRootIfUsable(
-        roots: MutableList<WindowRoot>,
-        seen: MutableSet<String>,
-        root: AccessibilityNodeInfo?,
-        layer: Int,
-        settings: DragShareSettings,
-    ) {
-        if (root == null) {
-            return
-        }
-        val bounds = Rect()
-        root.getBoundsInScreen(bounds)
-        val packageName = asString(root.packageName)
-        // Window bounds were already checked when available. Some ROMs expose an
-        // empty or inset root bounds while its descendants still have valid bounds.
-        if (getPackageName() == packageName) {
-            recycleNode(root)
-            return
-        }
-        if (AccessibilityBlacklist.isBlocked(this, settings, packageName)) {
-            recycleNode(root)
-            return
-        }
-        val key = packageName + ":" + bounds.flattenToString()
-        if (!seen.add(key)) {
-            recycleNode(root)
-            return
-        }
-        roots.add(WindowRoot(root, layer))
     }
 
     private fun snapshotTree(
@@ -512,22 +425,12 @@ class DragShareAccessibilityService : AccessibilityService() {
         unregisterSettingsObserver()
         val observer: ContentObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
+                if (settingsObserver !== this) return
                 val settings = DragShareSettings.readLocal(
                     this@DragShareAccessibilityService,
                 )
                 captureSource?.setDebugEnabled(settings.debugEnabled)
                 if (settings.isPaused()) captureSource?.cancel()
-                if (runtimeStarted &&
-                    (
-                        settings.quickDrag != runtimeQuickDrag || settings.holdDrag != runtimeHoldDrag ||
-                            settings.accessibilityLongPressTimeoutMillis !=
-                            runtimeLongPressTimeoutMillis ||
-                            settings.accessibilityRecognitionSensitivityPercent !=
-                            runtimeRecognitionSensitivityPercent
-                        )
-                ) {
-                    stopRuntime()
-                }
                 applyMode()
             }
         }
@@ -555,7 +458,8 @@ class DragShareAccessibilityService : AccessibilityService() {
         }
         val receiver: BroadcastReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                val action = if (intent == null) null else intent.action
+                if (screenReceiver !== this) return
+                val action = intent?.action
                 if (Intent.ACTION_SCREEN_OFF == action) {
                     screenInteractive = false
                     stopRuntime()
@@ -604,11 +508,6 @@ class DragShareAccessibilityService : AccessibilityService() {
         AccessibilityTrace.record(this, message)
     }
 
-    private class WindowRoot(
-        val root: AccessibilityNodeInfo,
-        val layer: Int,
-    )
-
     private class TraversalBudget {
         val startedAt: Long = SystemClock.uptimeMillis()
 
@@ -624,19 +523,6 @@ class DragShareAccessibilityService : AccessibilityService() {
         private const val NODE_BUDGET_MILLIS = 120L
         private const val ROOT_RETRY_DELAY_MILLIS = 5_000L
         private const val MAX_ROOT_RESTARTS = 3
-
-        private fun sortWindowRoots(roots: MutableList<WindowRoot>) {
-            roots.sortWith(
-                object : Comparator<WindowRoot> {
-                    override fun compare(first: WindowRoot, second: WindowRoot): Int =
-                        Integer.compare(second.layer, first.layer)
-                },
-            )
-        }
-
-        private fun contains(bounds: Rect?, x: Float, y: Float): Boolean =
-            bounds != null && x >= bounds.left && x <= bounds.right &&
-                y >= bounds.top && y <= bounds.bottom
 
         private fun asString(value: CharSequence?): String? =
             if (value == null) null else value.toString()

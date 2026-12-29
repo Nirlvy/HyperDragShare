@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 internal enum class AppRule(val title: String) {
-    INHERIT("跟随全局"), OFF("禁用"), EDGE("仅边缘触发"), TEXT("仅文字"), IMAGE("仅图片"), DRAG("拖动后显示");
+    INHERIT("跟随全局"), OFF("禁用"), TEXT("仅文字"), IMAGE("仅图片");
 
     fun allows(image: Boolean): Boolean = when (this) {
         OFF -> false
@@ -18,16 +18,7 @@ internal enum class AppRule(val title: String) {
         else -> true
     }
 
-    fun trigger(global: Int): Int = when (this) {
-        EDGE -> DragShareSettings.PREVIEW_EDGE
-        DRAG -> DragShareSettings.PREVIEW_AFTER_MOVE
-        else -> global
-    }
-
-    fun choices(): List<AppRule> = entries.filter { it != EDGE && it != DRAG || it == this }
-
-    fun displayTitle(): String = if (this == EDGE || this == DRAG) "旧版 · $title" else title
-
+    // Old EDGE and DRAG entries carry no content restriction. Decode them as inherited.
     companion object {
         fun decode(value: String): Map<String, AppRule> = buildMap {
             for (line in value.lineSequence()) {
@@ -42,7 +33,7 @@ internal enum class AppRule(val title: String) {
 
         fun resolve(settings: DragShareSettings, source: String?): AppRule = when {
             settings.rules.isEmpty() -> INHERIT
-            source.isNullOrBlank() -> EDGE
+            source.isNullOrBlank() -> OFF
             else -> settings.rules[source] ?: INHERIT
         }
     }

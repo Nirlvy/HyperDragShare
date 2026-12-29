@@ -3,7 +3,10 @@ package com.leaf.hyperdragshare.codex
 import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -29,6 +32,9 @@ internal object XposedServiceStatus {
 
     /** The bound framework service, or null while no framework answered this process. */
     val service: StateFlow<XposedService?> = mutableService.asStateFlow()
+    val portalInScope = service.map { bound ->
+        bound != null && scopeIncludesPortal(bound, PORTAL_PACKAGE) == true
+    }.flowOn(Dispatchers.IO)
 
     private val listener = object : XposedServiceHelper.OnServiceListener {
         override fun onServiceBind(service: XposedService) {

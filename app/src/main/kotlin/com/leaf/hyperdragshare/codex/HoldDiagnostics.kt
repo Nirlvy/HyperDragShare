@@ -24,7 +24,7 @@ internal class HoldDiagnostics {
         HELD("已取得起手内容，预览前长按被中断"),
         SWITCHED("原窗口已关闭或切换了应用，本次长按已取消"),
         CANCELLED("触摸被中断，请用单指重试"),
-        RULE("已取到内容，当前应用还要求拖动或靠边"),
+        RULE("当前应用的分享规则已更改，本次拖动已取消"),
         OVERLAY("已取到内容，小窗未能显示"),
         SHOWN("小窗已显示"),
     }
@@ -56,9 +56,10 @@ internal class HoldDiagnostics {
         // Going back to the app and checking the result must not replace it with a tap.
         if (duration < 2_000L) return
         val reason = when {
-            visible || outcome == Outcome.SHOWN -> Outcome.SHOWN
-            cancelled -> Outcome.CANCELLED
             outcome == Outcome.MOVED || outcome == Outcome.SWITCHED || outcome == Outcome.DISABLED -> outcome
+            cancelled -> Outcome.CANCELLED
+            visible -> Outcome.SHOWN
+            outcome == Outcome.SHOWN -> Outcome.CANCELLED
             duration < LongPressGestureDetector.HOLD_DURATION_MS -> Outcome.SHORT
             else -> outcome
         }

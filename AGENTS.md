@@ -11,15 +11,15 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.11`，`versionCode 96`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.12`，`versionCode 97`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
   `app/src/main/resources/META-INF/xposed/`（`java_init.list`、`module.prop`、`scope.list`）。
   只支持 API 102 的 `Chain` 拦截器模型，不保留 API 82 入口，也不做 101 兼容：只实现 101 的
   框架不会加载本模块，此时无障碍内容获取模式仍可独立工作。
-- 激活检测以 `io.github.libxposed:service` 的框架 binder 为第一信息源，传送门握手只是兜底。
-- 可靠的同手势跟手依赖 root 读取 Linux evdev；MIUI 输入监听仅作回退。
+- 激活仅依赖本应用的 Root 权限、系统无障碍开关、服务连接和完整输入。LSPosed 用于可选的浮卡去重。
+- 同一手势跟随由模块进程的 Root evdev 驱动。新版传送门 Hook 不监听触摸，也不为传送门请求 Root。
 - 当前设备记录：`Xiaomi_Touch_Input_0`、`/dev/input/event7`、原始范围
   `121999 x 265599`、屏幕 `1220 x 2656`。代码必须继续动态探测，不能硬编码这些值。
 
@@ -30,11 +30,9 @@
    已知部分系统上强停它会连带结束其他应用。
 2. root 输入源一旦 `isReady()`，它就是一次拖拽的唯一权威输入源。不得把 MIUI
    `MotionEvent`、传送门控制码和 root 事件混在一起决定结束时机。
-3. root 拖拽期间，真实的 `ABS_MT_TRACKING_ID=-1` / `BTN_TOUCH=0` 才对应最终
-   `ACTION_UP`。传送门的 `cancelTask`、控制码 `257/258` 以及重复的
-   `startPick*Task` 不能提前结束活动拖拽。`cancelTask` 和 `257` 不能永久吞掉：应暂存
-   原调用并在真实 UP 时回放，以复位传送门的 `sIsTaskFinished` 等内部状态；`258` 才是
-   应持续抑制的移动取消信号。
+3. 真实的 `ABS_MT_TRACKING_ID=-1` 或 `BTN_TOUCH=0` 才对应最终 `ACTION_UP`。
+   传送门的取消和控制码不参与手势。当前 Hook 不拦截 `cancelTask`、`257/258` 或 `startPick*Task`，
+   不要再引入第二路输入。抬手不得打开新菜单，只有移动时已高亮且释放时仍命中的同一目标可以接收内容。
 4. 预览窗和菜单必须保持 `FLAG_NOT_TOUCHABLE`。它们通过
    `WindowManager.updateViewLayout()` 被动跟随坐标，不接管当前手势。原页面仍可能滚动是
    当前旁路观察方案的预期行为。
@@ -73,12 +71,11 @@
     必须锁定该侧并注销传感器，直到本次手势结束；不要在菜单暂时收起后重新选边。
 11. “手指移开时关闭分享菜单”是四种拖拽样式的公共行为。简洁/现代/流光离开菜单与触发带时移除
     线性菜单，环形离开展开面板区域时折叠；同一手势重新进入触发区后都应允许再次展开。
-12. 首页激活状态只有“正在检测/未激活/部分激活/已激活”四态，不再显示提示信息：无 Root 是
-    未激活；传送门模式下当前版本未注入或传送门 Root 权限不可用是部分激活；无障碍模式下服务
-    未启用、未连接或 Root 输入未收到完整 DOWN 是部分激活。输入流打开和收到触摸分开报告，不能为此重复探测 Root。逐项结论必须继续按来源顺序显示在“检测项”
-    卡片里（传送门模式为 Root 权限 →〔LSPosed 服务 → 模块作用域〕→ 传送门 Root 权限 →
-    LSPosed 注入 → 传送门版本；无障碍模式为 Root 权限 → 无障碍服务 → 无障碍连接 →
-    Root 输入），其中“LSPosed 注入”只能是检测中/已注入当前版本/旧版本仍在运行/传送门未运行/
+12. 首页激活状态保留“正在检测/未激活/部分激活/已激活”。没有 Root 是未激活。开关未开、服务未连接、
+    输入未收到完整 DOWN 时只能部分激活。检测顺序为 Root 权限、无障碍开关、无障碍连接、Root 输入、
+    内容获取方式、模块版本。系统开关按完整组件只读匹配，开关变化和输入就绪更新不能反复探测 Root。
+    下列传送门诊断约束仅用于旧版兼容代码。旧版检查顺序中〔LSPosed 服务、模块作用域〕取决于框架是否回应，
+    “LSPosed 注入”只能是检测中/已注入当前版本/旧版本仍在运行/传送门未运行/
     未注入。方括号内两项来自框架 binder（`XposedServiceStatus.frameworkLabel()` 与
     `getScope()`），框架没有回应时整行不显示，绝不能当成失败项。注入结论优先取
     `getRunningTargets()` 中传送门进程的 `HookedTarget.getState()`：`UP_TO_DATE` 才是已注入当前版本，
@@ -95,17 +92,15 @@
     “LSPosed 注入”在框架回应时只听框架，不要再 OR 上存量上报：上报比产生它的进程活得久，
     会把已退出的传送门说成已注入。作用域明确不含传送门时该行优先判为未注入（见
     `portalInjectionState()`），并且不再尝试冷启动传送门：移出作用域后旧进程仍带着模块，
-    框架照样会报出版本号，但那台宿主不会再加载模块，状态卡也不允许在“模块作用域”为失败时显示已激活。“传送门 Root 权限”优先用模块自己的 root 降到传送门 UID 探测
-    （`ModuleActivation.probePortalRootGrant()`），它不需要传送门在后台、也不会像存量上报那样在
-    用户撤销授权后继续显示已授权；只有降权没生效时才回退到传送门上报，并用 `portal_root_sequence`
-    区分新旧答案。传送门里的设置观察者必须活得比文本服务久，它同时是复核通道。
-13. 内容获取方式默认是传送门。无障碍模式只由 `DragShareAccessibilityService` 在模块进程中
+    框架照样会报出版本号，但那台宿主不会再加载模块。当前传送门只上报版本和进程号，
+    传送门里的设置观察者必须活得比文本服务久。不要在传送门进程探测 Root 或启动输入源。
+13. 图文识别统一由 `DragShareAccessibilityService` 在模块进程中
     工作，仍依赖 Root evdev，并且绝不能扩大 LSPosed 作用域或静默启用无障碍服务。公共运行时
     不得导入 `io.github.libxposed.api`；只允许 `DragShareModule` 和 `PortalHooks` 使用该 API，
     `PortalContentCaptureSource` 与 `MiuiMotionSource` 只经 `PortalReflect` 触碰传送门私有接口。
     唯一例外是 `io.github.libxposed:service`：它是运行时依赖，且只允许 `XposedServiceStatus`
     为激活检测导入。
-14. 无障碍节点树只允许在一次长按超时后读取。不得在 `onAccessibilityEvent()` 中持续遍历、
+14. 无障碍节点树只允许在一次稳定长按达到预取时间后读取。不得在 `onAccessibilityEvent()` 中持续遍历、
     截图或记录文字；密码节点、锁屏和无障碍覆盖层必须被忽略，图片只截取已选择的节点区域。
 15. 未经用户在当前轮明确授权，自动化代理不得自行启动、切换或操控任何设备/桌面应用（包括
     `adb shell am start`、`monkey`、`input` 和 GUI 自动化），也不得自行执行设备或本地截图
@@ -113,7 +108,7 @@
     此约束不改变模块运行时为现代悬浮 View 使用原生局部背景模糊的实现。
 16. 激活检测状态属于进程级的 `ActivationMonitor`，不得放回可组合项的 `remember`：切换底栏页签
     或返回主页不得重新探测，只有 Activity 真正的 `ON_START`（需过滤注册时同步重放的那一次）、
-    内容获取方式变化、点击状态卡片或手动重启完成才允许重新检测。只有用户点击首页“重启传送门”时
+    点击状态卡片或手动重启完成才允许重新检测。只有用户点击首页“重启传送门”时
     才能停止当前用户的传送门，普通检测不得强停，回归测试见 `PortalRestartTest`。等待传送门上报只能观察
     `ModuleActivation.activationPreferences()` 的变更回调，不要改回轮询；冷启动传送门失败时用
     `pidof` 区分“传送门未运行”和“未注入”。冷启动传送门优先用 root 读它自己的
@@ -121,13 +116,14 @@
     退出码 255），`am startservice` 只作为第二次尝试；两条路都失败时不要再等上报超时。框架 binder 已经回答的检测项要立即填进卡片，
     不能让整张卡片等满握手超时。
 
-17. 传送门与无障碍共用小窗触发逻辑。未保存触发方式时默认靠边停留 90 ms 才显示，等待期仍抑制传送门
-    原浮窗和重复识别，但不能锁背景、注册近手传感器、查询分享目标或暂存 PNG。UP/CANCEL 不可触发
+17. 只有完整长按 3 秒才能显示预览。预取等待期不得锁背景、注册近手传感器、
+    查询分享目标或暂存 PNG。UP/CANCEL 不可触发
     新预览。冷启动接管已按下的手指时保留原起点，真实的新 DOWN 必须丢弃旧内容。暂停期间保留
     激活检测与输入源，按截止时间恢复，不能读取新的无障碍内容。
 
 18. 应用规则只收紧内容开关，不绕过系统黑名单。等待来源识别期间不得弹窗或阻止背景触摸。
-    控制中心磁贴与主页共用暂停截止时间。
+    控制中心磁贴与主页共用暂停截止时间。开关关闭或服务未连接时，点按磁贴只前往系统设置，不改暂停时间。
+    系统无障碍开关全程只读，不要用 Root 在后台恢复授权。回归见 `AccessibilityHealthTest`、`DragShareTileServiceTest`。
 
 19. 先过滤隐藏入口，再依次应用图文排序、固定与最近使用。缓存只保留应用元数据和图标工厂。
     文字推荐仅做本地判断，必须等用户选中并松手后才交给其他应用。最近记录只保存组件名。
@@ -136,16 +132,17 @@
     识图扫码与暂存共用半屏结果界面，按旧隐藏设置分别控制本机识别项。命中网页须明确点按才能打开。
     回归见 `MenuViewportTest`、`PickerTargetsTest`、`ActionIconTest` 和 `ImageRecognitionTest`。
 
-20. 首页只提供“拖到边缘”“按住横拖”“长按 3 秒”。旧手势保留至用户确认改选，保留单独应用规则。
-    横拖只在无障碍模式生效，须同时确认长按与横向移动。不得因静止、竖滑或迟到回调启动截图、
-    识字、拖拽或背景锁。图片及视频仅取边界明确的局部。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
+20. 新装和升级只保留长按 3 秒。旧手势、来源及时间设置不能改变触发方式。按应用的 EDGE、DRAG 规则
+    恢复为跟随全局，保留禁用与图文限制。识别图片文件名时保留正文、链接和独立文字的优先级。
+    图片及视频仅取边界明确的局部。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
     和 `QuickDragTest`。暂存、扫码、自定义动作分别见 `ShelfStoreTest`、`LocalScannerTest`、
     `ScanWebLinkTest` 和 `CustomActionsTest`。
 
-21. “长按 3 秒”只在用户选择后启用。预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
+21. 预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
     满 3 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
     仅在原内容已锁定且稳定按住 2.5 秒后允许提前起拖，确认时间仍为 3 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
-    已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。按窗口类型和编号排除自身预览。
+    已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。
+    按窗口类型、编号及焦点区分预览和临时浮层。仅中断反馈时保留已确认拖动。服务解绑与销毁必须清理输入。
     丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
     回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
 
@@ -155,21 +152,19 @@
 
 ## 代码地图
 
-- `DragMode.kt` 负责首页手势和旧设置兼容。`PortalCardGuard.kt` 维护模块进程内当前的手势标记。
+- `DragMode.kt` 负责当前菜单方向提示。`PortalCardGuard.kt` 维护模块进程内当前的手势标记。
 - `ActionIcon.kt` 为内置操作提供图标。`ImageRecognition.kt` 负责识别项与结果，`ScanActivity.kt` 显示半屏面板。
 
 - `QuickMenu.kt`、`TargetCache.kt`、`MoreTargetsActivity.kt` 和 `SmartActions.kt` 负责精简菜单、图标缓存、搜索选择器和文字操作建议。
 
 - `DragShareModule.kt`：libxposed API 102 入口，限制注入包名并保证每个进程只安装一次 Hook。
 - `PortalPackage.kt`：唯一的 `PORTAL_PACKAGE` 常量，模块进程与 Hook 侧共用。
-- `PortalHooks.kt`：安装传送门 Hook、管理生命周期、输入源仲裁和宿主取消信号，并在
-  `Instrumentation.callApplicationOnCreate` 后由后台线程上报注入；`cancelTask`/控制码 257 暂存的
-  原调用在真实 UP 时用 ORIGIN invoker 回放。
+- `PortalHooks.kt` 在 `Instrumentation.callApplicationOnCreate` 后异步上报版本和进程号，以服务创建作为补充入口。仅检查 `BaseFloatView.addToWindow` 是否对应已接管的重复浮卡。
 - `PortalReflect.kt`：替代 `XposedHelpers` 的最小反射层，沿父类查找字段/方法并按实参形状缓存。
 - `XposedServiceStatus.kt`：唯一持有 libxposed service binder 的类，提供框架标识、模块作用域和
   `getRunningTargets()` 注入结论。
 - `RootTouchSource.kt`、`EvdevTouchParser.kt`：发现触摸设备、解析 evdev 多点触控帧，稳定生成 DOWN/MOVE/UP/CANCEL。
-- `MiuiMotionSource.kt`：MIUI 系统监听回退。
+- `MiuiMotionSource.kt` 留作旧版兼容参考，当前版本不注册该监听。
 - `CapturedContent.kt`、`OverlayWindowPolicy.kt`：来源无关的文字/图片模型和传送门/无障碍窗口类型。
 - `DragShareController.kt`：拖拽会话、悬浮预览、方向菜单、边缘滚动、近手传感器和落点选择；不依赖 Xposed。
 - `PortalGlowView.kt`：流光样式的全屏不可触摸光效、下拉进度和托盘展开绘制。
@@ -183,13 +178,12 @@
 - `AboutPage.kt`：关于页签内容、OS3 风格头图、玻璃卡片与共享的模糊工具
   （`rememberDragShareBarBackdrop`、`DragShareBlurredTopBar`、`dragShareGlass`）。
 - `ModuleActivation.kt`：Root 探测、当前版本传送门注入握手、`pidof` 传送门存活判断和首页激活状态来源。
-- `ActivationMonitor.kt`：进程级激活检测（检测项文案、`StateFlow` 快照、事件驱动等待传送门上报、
-  仅在真实 `ON_START`/模式变化/点击卡片时重新检测）。
+- `ActivationMonitor.kt` 维护进程级激活检测。`AccessibilityRuntimeStatus.kt` 读取系统开关并报告连接和输入状态。`LastAppExit.kt` 只在 Debug 开启时读取本进程退出时间与原因。
 - `DragAndDrop.kt`：参考 XiaomiHelper 的 LazyColumn 实时换位、边缘自动滚动和回弹状态。
-- `PortalContentCaptureSource.kt`：唯一读取传送门私有字段和初始触点的适配层。
+- `PortalContentCaptureSource.kt` 仅保留旧适配记录，当前版本不从传送门读取图文。
 - `DragShareAccessibilityService.kt`、`AccessibilityContentCaptureSource.kt`：无障碍生命周期、长按协调和来源隔离。
 - `LongPressGestureDetector.kt`、`AccessibilityNodeClassifier.kt`、`AccessibilityCandidateSelector.kt`：可单测的长按、节点分类和命中优先级。
-- `AccessibilityScreenshotter.kt`、`RootScreenshotter.kt`、`ScreenshotRectMapper.kt`：安全的一次性区域截图与 API 28/29 回退。
+- `AccessibilityScreenshotter.kt` 和 `ScreenshotRectMapper.kt` 只截取目标区域。长按路径不调用 `RootScreenshotter` 二次取图。
 - `ShareTargetRepository.kt`：查询可处理对应 MIME 的导出 Activity，并克隆/着色内置目标的旧矢量图标。
 - `BitmapEncoder.kt`、`ImageStagingClient.kt`、`ShareImageProvider.kt`：图片压缩、
   跨 UID 暂存、能力 URI 和授权。
@@ -215,7 +209,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 296 个单元测试。半屏布局与结果切换见 `ScanSheetTest`，使用 API 35 的合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 319 个单元测试。半屏布局与结果切换见 `ScanSheetTest`，使用 API 35 的合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 
@@ -237,9 +231,8 @@ Debug 默认关闭。关闭时停用额外诊断、日志写入和分享结果�
 adb logcat -v time | Select-String "DragShare|AndroidRuntime"
 ```
 
-正常 root 链路应出现 `DragShare/RootInput: ready`、
-`root input is authoritative`、`input source=root`，并最终由 root `ACTION_UP` 输出
-`gesture summary` 与 `gesture finished`。图片链路默认应看到 `staged format=png`、
+正常 Root 链路应出现 `DragShare/RootInput: ready` 和 `input source=root`。拖到目标松手时输出
+`gesture summary`。图片链路默认应看到 `staged format=png`、
 `shared copy skipped location=module`、`intent image source=module`、`startActivity returned`，调试等级下
 还有 `share outcome ... foreground=yes`；用户选择公共目录后中间两行变成 `shared copy created=true`、
 `intent image source=mediastore`，此时目标 UID 的 `openFile` 只在退回私有 authority 时出现。

@@ -1,11 +1,11 @@
 # HyperDragShare 项目总览
 
-2026-12-29 更新。当前版本为 [1.9.11（96）](docs/releases/v1.9.11.md)，基于 [1.9.10（95）](https://github.com/Nirlvy/HyperDragShare/commit/fb1fd0b93263aa056fcc4378f89c0058ba447b9a)。首页统一选择拖到边缘、按住横拖或长按 3 秒。横拖也支持图片和视频单帧。图片识别和扫码共用本地半屏面板。
+2026-12-29 更新。当前版本为 [1.9.12（97）](docs/releases/v1.9.12.md)，基于 [1.9.11（96）](https://github.com/Nirlvy/HyperDragShare/commit/2276bcb3327f470d92333d03ebf5815d782185cf)。只保留长按 3 秒，拖到边缘显示接收目标。识图扫码继续使用本地半屏面板。
 
-- 首次安装默认通过传送门识别，在边缘停留触发。传送门模式只勾选 `com.miui.contentextension`。跟手拖动仍需 Root。横拖和长按 3 秒使用手动启用的无障碍服务。已注入传送门时，模块取得有效内容后还会尝试拦下重复浮卡。
-- 1.9.10 是首个使用独立正式包名和签名的版本，已通过 [Actions 发布](https://github.com/Nirlvy/HyperDragShare/actions/runs/52360507720)。1.9.11 可覆盖安装并保留已有设置。早期测试版与正式版可并存，设置、权限和暂存内容不跨包迁移。
+- 首次安装与覆盖安装都使用无障碍服务识别内容，HyperDragShare 需要 Root 跟踪同一次触摸。每个应用的禁用和内容限制保留。LSPosed 仅用于传送门浮卡去重，作用域仍限 `com.miui.contentextension`，新版注入逻辑不再探测传送门的 Root 权限。
+- [1.9.11 正式发布记录](https://github.com/Nirlvy/HyperDragShare/actions/runs/52370029898)。1.9.10 及以后正式版沿用包名和签名，允许覆盖安装。早期测试版与正式版可并存，授权、设置和暂存内容不跨包迁移。
 - [主线工作流](https://github.com/Nirlvy/HyperDragShare/actions/workflows/release.yml) 在推送 `main` 后测试、构建、签名和发布。提交和附件以 [GitHub Releases](https://github.com/Nirlvy/HyperDragShare/releases) 为准。
-- HD-11、HD-20 待真机复测。重点检查三秒预览、X 和 B 站的原生菜单、传送门浮卡时序、横拖视频单帧和半屏输入。缺少此前原设备的输入与授权状态，无预览的具体原因仍待核实。
+- HD-11、HD-20、HD-24 待真机复测。重点看带文件名的图片预览、拖过屏幕中央、真实松手和跨应用取消，检查系统无障碍开关、连接和输入是否分别正确。用户已确认系统开关会自行关闭，暂时没有能确定原因的设备记录。
 
 - [任务台账与版本流水](docs/tasks.md)记录版本、交付范围、回归结果和待验证项。
 - [使用说明](README.md)列出安装、触发和内容工具的操作路径。

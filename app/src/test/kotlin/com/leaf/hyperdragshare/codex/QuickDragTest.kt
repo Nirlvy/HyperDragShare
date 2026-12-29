@@ -38,23 +38,18 @@ class QuickDragTest {
     ) = QuickDragRegion.select(selection, nodes, 100f, 200f, 360, 720, 1f, settings)
 
     @Test
-    fun temporaryOverridePreservesTheOriginalSourceTriggerAndTimeout() {
-        val original = DragShareSettings.defaults()
-        assertFalse(original.quickDrag)
-        assertTrue(original.isPortalCaptureMode())
-        val quick = prefs {
-            putInt("preview_trigger", DragShareSettings.PREVIEW_TOWARD_MENU)
+    fun aLegacyHorizontalPreferenceCannotShortenConfirmationOrDisableTheHold() {
+        val legacy = prefs {
+            putInt("content_capture_mode", 0)
             putInt("accessibility_long_press_timeout_millis", 600)
+            putBoolean("hold_drag", false)
         }
-        quick.saveLocal(app)
-        val on = DragShareSettings.readLocal(app)
-        assertTrue(on.quickDrag && on.isAccessibilityCaptureMode())
-        assertEquals(250, on.resolveAccessibilityLongPressTimeoutMillis(500))
-        assertEquals(DragShareSettings.PREVIEW_TOWARD_MENU, on.previewTrigger)
-        val off = DragShareSettings.fromBundle(on.toBundle().apply { putBoolean("quick_drag", false) })
-        assertTrue(off.isPortalCaptureMode())
-        assertEquals(600, off.resolveAccessibilityLongPressTimeoutMillis(500))
-        assertEquals(DragShareSettings.PREVIEW_TOWARD_MENU, off.previewTrigger)
+        legacy.saveLocal(app)
+        val current = DragShareSettings.readLocal(app)
+        assertTrue(current.isAccessibilityCaptureMode())
+        assertTrue(current.toBundle().getBoolean("hold_drag"))
+        assertFalse(current.toBundle().getBoolean("quick_drag"))
+        assertEquals(3000L, LongPressGestureDetector.HOLD_DURATION_MS)
     }
 
     @Test
@@ -63,7 +58,7 @@ class QuickDragTest {
         val selection = select(listOf(leaf))!!
         assertEquals(leaf.bounds, selection.candidate!!.bounds)
         assertTrue(selection.tryOcr && selection.isImage())
-        assertNull(select(listOf(leaf), DragShareSettings.defaults()))
+        assertEquals(leaf.bounds, select(listOf(leaf), DragShareSettings.defaults())?.candidate?.bounds)
         assertNull(select(listOf(leaf), prefs { putBoolean("image_sharing_enabled", false) }))
     }
 
