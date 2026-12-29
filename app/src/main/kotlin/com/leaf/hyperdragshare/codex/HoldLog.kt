@@ -31,6 +31,12 @@ internal object HoldLog {
         REGION_IMAGE("已保留图片区域，使用图片菜单"),
         FILE_REGION("页面提供图片文件名，已保留局部画面供识别"),
         FILE_PICK("页面提供图片文件名，没有可用画面，可手动选图识别"),
+        FILE_TREE("未能完整读取页面，跳过局部取图"),
+        FILE_SHAPE("文件名区域过窄、过大或超出屏幕"),
+        FILE_AMBIGUOUS("未找到唯一的图片区域或有其他内容重叠"),
+        FILE_PROTECTED("图片区域与受保护控件或播放器重叠"),
+        FILE_CAPTURE("局部取图失败"), FILE_CHANGED("局部画面返回前页面已变化"),
+        FILE_LATE("局部画面超出取样时限"), FILE_PENDING("显示预览时局部取图仍未完成"),
         MENU("已显示目标菜单"), HIGHLIGHT("已高亮目标"), UP("收到松手"),
         NO_DRAG("小窗出现后未拖动足够距离"), NO_MENU("松手时菜单未展开"),
         NO_TARGET("松手前未选中目标"), LEFT_TARGET("松手时已离开原目标"),
@@ -156,6 +162,10 @@ internal object HoldLog {
         var number = 0L
             private set
         private val seen = mutableSetOf<Step>()
+
+        // Main thread only. Report the optional crop only when the picker is offered.
+        var fileIssue = Step.FILE_PENDING
+        var fileFailure: HoldDiagnostics.Outcome? = null
 
         fun isCurrent(): Boolean = synchronized(HoldLog) { epoch == generation && preferences != null }
 

@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
 import java.net.URI
 import java.net.URISyntaxException
 
-class ScanActivity : ComponentActivity() {
+class ScanActivity : ScanPanelActivity() {
     companion object {
         private const val PICK_IMAGE = BuildConfig.APPLICATION_ID + ".PICK_SCAN"
         private const val SELECTED_IMAGE = "selected_image"
@@ -55,7 +55,6 @@ class ScanActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setRecentsScreenshotEnabled(false)
         if (intent.action == PICK_IMAGE) {
             // Only the system result can supply an external Uri. Never read it from the launch Intent.
             if (enabledModes().isEmpty()) {
@@ -107,12 +106,22 @@ class ScanActivity : ComponentActivity() {
         showScan(image)
     }
 
-    private fun enabledModes(prefs: DragShareSettings = DragShareSettings.readLocal(this)): List<ScanMode> {
+    internal override fun enabledModes(prefs: DragShareSettings): List<ScanMode> {
         if (intent.action == PICK_IMAGE && (prefs.isPaused() || !prefs.imageSharingEnabled)) return emptyList()
         return ScanMode.enabled(prefs, intent.getStringExtra("scan_mode"))
     }
+}
 
-    private fun showScan(image: Uri) {
+/** Share the result sheet only. Each entry point validates its own image and allowed modes. */
+abstract class ScanPanelActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setRecentsScreenshotEnabled(false)
+    }
+
+    internal abstract fun enabledModes(prefs: DragShareSettings = DragShareSettings.readLocal(this)): List<ScanMode>
+
+    protected fun showScan(image: Uri) {
         val prefs = DragShareSettings.readLocal(this)
         val modes = enabledModes(prefs)
         if (modes.isEmpty()) {
@@ -172,7 +181,7 @@ class ScanActivity : ComponentActivity() {
         }
     }
 
-    private fun toast(message: String) {
+    protected fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 }

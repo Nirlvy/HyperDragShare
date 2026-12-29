@@ -822,12 +822,22 @@ class HoldDragServiceTest {
         return items.map { it.tag as ShareTarget }
     }
 
+    private fun assertFileFallback(issue: HoldLog.Step, failure: HoldDiagnostics.Outcome? = null) {
+        val entries = HoldLog.entries.value.filter { it.step.name.startsWith("FILE_") }
+        assertEquals(listOf(HoldLog.Step.FILE_PICK, issue), entries.map { it.step })
+        assertEquals(entries.first().number, entries.last().number)
+        assertEquals(failure, entries.last().outcome)
+        assertFalse(HoldLog.report(service).contains(window.label))
+    }
+
     @Test
     fun aFileNameExposedAsTextCanScanItsTileWithoutLosingSegmentation() {
         val menu = openFileMenu()
         assertTrue(menu.any { it.isTextSegmentation() })
         assertTrue(menu.any { it.key() == DropTools.RECOGNIZE })
         assertEquals(1, screenshots.count)
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.FILE_REGION })
+        assertFalse(HoldLog.entries.value.any { it.step == HoldLog.Step.FILE_PICK })
         assertFalse(HoldLog.report(service).contains(window.label))
         source.cancel()
         main.idle()
@@ -842,6 +852,7 @@ class HoldDragServiceTest {
         assertTrue(menu.any { it.key() == DropTools.PICK_SCAN })
         assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
         assertEquals(0, screenshots.count)
+        assertFileFallback(HoldLog.Step.FILE_SHAPE)
     }
 
     @Test
@@ -852,6 +863,32 @@ class HoldDragServiceTest {
         assertTrue(menu.any { it.key() == DropTools.PICK_SCAN })
         assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
         assertEquals(1, screenshots.count)
+        assertFileFallback(HoldLog.Step.FILE_CAPTURE, HoldDiagnostics.Outcome.IMAGE)
+    }
+
+    @Test
+    fun anExpiredFilenameCropIsDiscardedEvenBeforeThePreview() {
+        window.label = "photo.png"
+        screenshots.deferred = true
+        press()
+        main.idleFor(501, TimeUnit.MILLISECONDS)
+        requireNotNull(screenshots.reply).invoke()
+        main.idleFor(1249, TimeUnit.MILLISECONDS)
+        assertTrue(screenshots.frame!!.isRecycled)
+        assertEquals(1, screenshots.count)
+        assertFileFallback(HoldLog.Step.FILE_LATE)
+    }
+
+    @Test
+    fun disablingDebugBeforeTheFilenameMenuLeavesPickingAvailableWithoutHistory() {
+        DragShareSettings.fromBundle(Bundle().apply {
+            putInt("ui_style", DragShareSettings.STYLE_SIMPLE)
+        }).saveLocal(service)
+        source.setDebugEnabled(false)
+        screenshots.failCapture = true
+        assertTrue(openFileMenu().any { it.key() == DropTools.PICK_SCAN })
+        assertEquals(1, screenshots.count)
+        assertTrue(HoldLog.entries.value.isEmpty())
     }
 
     @Test
@@ -873,6 +910,7 @@ class HoldDragServiceTest {
         assertTrue(old.isRecycled)
         assertFalse(screenshots.frame!!.isRecycled)
         assertTrue(controller.isActive())
+        assertFileFallback(HoldLog.Step.FILE_PENDING)
     }
 
     @Test
@@ -908,7 +946,7 @@ class HoldDragServiceTest {
         val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
         assertEquals("photo.png", content.text)
         assertFalse(content.fileScan!!.hasCrop())
-        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.FILE_PICK })
+        assertFileFallback(HoldLog.Step.FILE_CHANGED)
     }
 
     @Test

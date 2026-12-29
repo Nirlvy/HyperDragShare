@@ -286,17 +286,32 @@ internal class AccessibilityContentCaptureSource(
         val bounds = scan.bounds ?: return
         screenshotter.capture(id, bounds, object : RegionCapture.Callback {
             override fun onSuccess(gestureId: Long, bitmap: Bitmap?) {
-                if (bitmap == null) return
+                if (bitmap == null) return onFailure(gestureId, null)
                 mainHandler.post {
                     val held = origin
-                    if (id == gestureId && gestureDetector.isCapturing(id) &&
-                        held?.withinSampleWindow(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
-                    ) scan.offer(bitmap) else bitmap.recycle()
+                    if (id != gestureId || held == null || !gestureDetector.isCapturing(id)) {
+                        bitmap.recycle()
+                    } else if (held.withinSampleWindow(id, service.sceneGeneration, SystemClock.uptimeMillis())) {
+                        scan.offer(bitmap)
+                    } else {
+                        bitmap.recycle()
+                        diagnostic?.traceFor(id)?.fileIssue =
+                            if (held.matchesScene(service.sceneGeneration)) HoldLog.Step.FILE_LATE
+                            else HoldLog.Step.FILE_CHANGED
+                    }
                 }
             }
 
             // Keep the text and offer the explicit photo picker instead.
-            override fun onFailure(gestureId: Long, error: Throwable?) = Unit
+            override fun onFailure(gestureId: Long, error: Throwable?) {
+                if (id != gestureId || diagnostic == null) return
+                val failure = HoldDiagnostics.imageFailure(error)
+                mainHandler.post {
+                    val trace = diagnostic?.traceFor(id) ?: return@post
+                    trace.fileIssue = HoldLog.Step.FILE_CAPTURE
+                    trace.fileFailure = failure
+                }
+            }
         })
     }
 
@@ -393,13 +408,18 @@ internal class AccessibilityContentCaptureSource(
         // Release the exclusive screenshot request now so the next press can sample.
         if (content.fileScan?.bounds != null && !content.fileScan.hasCrop()) screenshotter.cancelAll()
         val trace = diagnostic?.traceFor(gestureId)
-        trace?.note(when {
-            content.isImage() -> HoldLog.Step.REGION_IMAGE
-            content.fileScan != null && FilenameScan.enabled(settings, content.sourcePackage) ->
-                if (content.fileScan.hasCrop()) HoldLog.Step.FILE_REGION else HoldLog.Step.FILE_PICK
-            fromOcr -> HoldLog.Step.OCR_TEXT
-            else -> HoldLog.Step.NODE_TEXT
-        })
+        if (trace != null) {
+            val scan = content.fileScan
+            val step = when {
+                content.isImage() -> HoldLog.Step.REGION_IMAGE
+                scan != null && FilenameScan.enabled(settings, content.sourcePackage) ->
+                    if (scan.hasCrop()) HoldLog.Step.FILE_REGION else HoldLog.Step.FILE_PICK
+                fromOcr -> HoldLog.Step.OCR_TEXT
+                else -> HoldLog.Step.NODE_TEXT
+            }
+            trace.note(step)
+            if (step == HoldLog.Step.FILE_PICK) trace.note(scan?.unavailable ?: trace.fileIssue, trace.fileFailure)
+        }
         // UP may arrive on the input thread while the main thread is preparing the menu.
         controller.show(content, stableX, stableY, settings, trace = trace) {
             gestureDetector.isDragging(gestureId)

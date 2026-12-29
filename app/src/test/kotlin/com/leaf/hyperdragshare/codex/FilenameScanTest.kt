@@ -62,6 +62,36 @@ class FilenameScanTest {
     }
 
     @Test
+    fun identicalFilenameOnAParentAndItsOnlyLeafKeepsTheOriginalTile() {
+        fun label(
+            index: Int, depth: Int, leaf: Boolean, name: String = "sample.png",
+            bounds: Rect = tile, layer: Int = 1, role: String = "android.widget.TextView",
+        ) = AccessibilityNodeSnapshot(
+            bounds, "sample.app", role, text = name, leaf = leaf, depth = depth,
+            windowLayer = layer, traversalOrder = index,
+        )
+        fun area(vararg nodes: AccessibilityNodeSnapshot): Rect? {
+            val buckets = AccessibilityNodeClassifier(1f, 360, 720).classify(nodes.toList())
+            val chosen = AccessibilityCandidateSelector.select(buckets, 90f, 160f)
+            val candidate = QuickDragRegion.select(
+                chosen, nodes.toList(), 90f, 160f, 360, 720, 1f, prefs,
+            )!!.candidate!!
+            assertEquals(AccessibilityCandidate.Kind.TEXT, candidate.kind)
+            return FilenameScan.forText(candidate, nodes.toList(), 360, 720, 1f, prefs, true)!!.bounds
+        }
+        val parent = label(1, 0, false)
+        val child = label(2, 1, true)
+        assertEquals(tile, area(child))
+        assertEquals(tile, area(parent, child))
+        assertNull(area(parent))
+        assertNull(area(parent, label(2, 1, true, "other.png")))
+        assertNull(area(parent, label(2, 1, true, layer = 2)))
+        assertNull(area(parent, label(2, 0, true)))
+        assertNull(area(parent, child, label(3, 1, true)))
+        assertNull(area(parent, label(2, 1, true, role = "android.widget.Button")))
+    }
+
+    @Test
     fun aLateOrDuplicateCaptureCannotReplaceTheOriginalOrEscapeCleanup() {
         fun frame() = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         val scan = option()!!

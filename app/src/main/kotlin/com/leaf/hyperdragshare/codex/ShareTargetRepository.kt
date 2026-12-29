@@ -28,7 +28,7 @@ internal object ShareTargetRepository {
 
         for (info in resolveInfos) {
             val activity = info.activityInfo
-            if (activity == null || !activity.exported) {
+            if (activity == null || !activity.exported || activity.packageName == MODULE_PACKAGE) {
                 continue
             }
             val component = ComponentName(activity.packageName, activity.name)

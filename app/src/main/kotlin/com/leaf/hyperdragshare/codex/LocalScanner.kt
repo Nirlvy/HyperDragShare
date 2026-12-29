@@ -19,7 +19,6 @@ import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.io.IOException
-import java.util.concurrent.Callable
 import kotlin.math.roundToInt
 
 internal object LocalScanner {
@@ -46,15 +45,17 @@ internal object LocalScanner {
             ImageDecoder.createSource(resolver, uri)
         } else {
             require(uri.scheme == ContentResolver.SCHEME_CONTENT && resolver.getType(uri)?.startsWith("image/") == true)
-            // Check and decode the same descriptor, without importing the file or persisting its grant.
-            ImageDecoder.createSource(Callable {
-                val file = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("Image unavailable")
-                if (file.length !in 1L..ShelfStore.MAX_IMAGE_BYTES) {
-                    file.close()
-                    throw IOException("Invalid image size")
-                }
-                file
-            })
+            // A shared attachment may arrive via a pipe with no declared length. Use one
+            // read grant, cap the actual bytes before decoding, and never persist a copy.
+            val limit = ShelfStore.MAX_IMAGE_BYTES.toInt()
+            val file = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("Image unavailable")
+            val data = file.use {
+                val size = it.length
+                if (size == 0L || size > limit) throw IOException("Invalid image size")
+                it.createInputStream().use { input -> input.readNBytes(limit + 1) }
+            }
+            if (data.isEmpty() || data.size > limit) throw IOException("Invalid image size")
+            ImageDecoder.createSource(data)
         }
         return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
