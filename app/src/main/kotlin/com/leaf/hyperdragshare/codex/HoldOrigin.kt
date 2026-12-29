@@ -21,7 +21,9 @@ internal class HoldOrigin(
     val hasSourceWindow get() = sourceWindow >= 0
     var sourcePane = -1
         private set
-    var previewOverlay = -1
+    // Preview and menu may be different windows. A later passive menu must not
+    // replace the focused preview, and removed ids no longer identify our windows.
+    val previewOverlays = mutableSetOf<Int>()
     var portalOverlay = -1
     var portalNeedsTitle = false
 
@@ -33,7 +35,7 @@ internal class HoldOrigin(
 
     fun forgetWindow(windowId: Int) {
         if (windowId == sourcePane) sourcePane = -1
-        if (windowId == previewOverlay) previewOverlay = -1
+        previewOverlays.remove(windowId)
         if (windowId == portalOverlay) {
             portalOverlay = -1
             portalNeedsTitle = false
@@ -48,8 +50,8 @@ internal class HoldOrigin(
 
     fun matchesScene(scene: Long): Boolean = scene == sceneAtDown
 
-    // Only Taplus can finish a pick observed before its own verified overlay. An unrelated
-    // change leaves a gap in this sequence. Neither node sampling nor cropping uses it.
+    // Only a pick observed before verified Taplus or preview overlays can finish.
+    // An unrelated change leaves a gap. Neither node sampling nor cropping uses it.
     @Volatile private var portalScene = sceneAtDown
     @Volatile private var portalCutoff = Long.MAX_VALUE
 

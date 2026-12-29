@@ -100,13 +100,18 @@ internal object QuickMenu {
         return ShareTarget(item.component, alias.name.ifBlank { item.label?.toString().orEmpty() }, icon)
     }
 
-    fun textActions(context: Context, settings: DragShareSettings, text: String?): List<ShareTarget> {
+    fun textActions(
+        context: Context, settings: DragShareSettings, text: String?, includeSearch: Boolean = true,
+    ): List<ShareTarget> {
         if (text.isNullOrBlank()) return emptyList()
-        val custom = CustomActions.targets(context, settings.customActions, text)
-        val suggested = if (settings.suggestions && custom.size < 2) {
-            runCatching { SmartActions.targets(context, text) }.getOrDefault(emptyList())
-        } else emptyList()
-        return (custom + suggested).take(2)
+        val custom = CustomActions.targets(context, settings.customActions, text) { rule ->
+            settings.isTargetVisible(rule.key) && CustomActions.intent(rule, text)?.hasHandler(context) == true
+        }
+        if (!settings.suggestions || custom.size >= CustomActions.MAX_VISIBLE) return custom
+        return custom + SmartActions.detect(text).asSequence()
+            .filter { includeSearch || it.kind != SuggestedAction.Kind.SEARCH }
+            .mapNotNull { SmartActions.target(context, it, settings) }
+            .take(CustomActions.MAX_VISIBLE - custom.size)
     }
 
     fun arrange(

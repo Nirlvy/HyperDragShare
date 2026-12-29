@@ -777,6 +777,69 @@ class HoldDragServiceTest {
     }
 
     @Test
+    fun aPortalPaneWithoutAWindowBeforePreviewKeepsOnlyTheLockedPicture() {
+        window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        window.label = ""
+        window.viewId = "sample.app:id/video_cover"
+        press("android.widget.FrameLayout")
+        val token = requireNotNull(portalRequest())
+        main.idleFor(300, TimeUnit.MILLISECONDS)
+        announce(-1, PORTAL_PACKAGE, surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+        assertTrue(cardClaimed())
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertFalse(controller.isActive())
+        main.idleFor(1450, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 142f, 315f, 2120L)
+        main.idle()
+        assertEquals(315f, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        assertEquals(1, window.reads)
+        assertEquals(1, screenshots.count)
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.PANE_NO_ID })
+        windowsChanged(72, AccessibilityEvent.WINDOWS_CHANGE_FOCUSED, touchedSource(), focusedSystem(72))
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun aMissingPortalWindowCannotStandInForAnInactiveSourceBeforePreview() {
+        window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        press()
+        main.idleFor(300, TimeUnit.MILLISECONDS)
+        announce(72, PORTAL_PACKAGE, surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true, false))
+        assertFalse(cardClaimed())
+        main.idleFor(1450, TimeUnit.MILLISECONDS)
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun ourMenuDoesNotReplaceTheFocusedPreviewOrAuthorizeAnUnrelatedOverlay() {
+        holdNamedPicture()
+        val held = ReflectionHelpers.getField<HoldOrigin>(source, "origin")
+        val observed = SystemClock.uptimeMillis()
+        main.idleFor(2, TimeUnit.MILLISECONDS)
+        announce(91, service.packageName, touchedSource(), focusedPreview())
+        announce(92, service.packageName, touchedSource(), focusedPreview(),
+            surface(92, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY))
+        assertTrue(controller.isActive())
+        assertTrue(held.permitsPortalPick(service.sceneGeneration, observed))
+        main.idleFor(2, TimeUnit.MILLISECONDS)
+        assertFalse(held.permitsPortalPick(service.sceneGeneration, SystemClock.uptimeMillis()))
+        windowsChanged(92, AccessibilityEvent.WINDOWS_CHANGE_FOCUSED, touchedSource(),
+            surface(91, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY),
+            surface(92, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY, true, false))
+        assertTrue(controller.isActive())
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 160f, 320f, 2850L)
+        main.idle()
+        assertEquals(320f, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        windowsChanged(91, AccessibilityEvent.WINDOWS_CHANGE_REMOVED)
+        windowsChanged(91, AccessibilityEvent.WINDOWS_CHANGE_FOCUSED, touchedSource(), focusedPreview())
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
     fun theImageStillFollowsTheFingerWhenOurPreviewReportsFocusAtTwoSeconds() {
         service.getSharedPreferences("drag_share_settings", 0).edit().putLong("hold_duration_ms", 1200L).commit()
         window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
@@ -1098,10 +1161,10 @@ class HoldDragServiceTest {
         press()
     }
 
-    private fun portalRequest(image: Boolean = true) =
+    private fun portalRequest(image: Boolean = true, observed: Long = SystemClock.uptimeMillis()) =
         PortalImageBridge.request(DragShareSettings.readLocal(service), Bundle().apply {
             putString("source", "sample.app")
-            putLong("observed", SystemClock.uptimeMillis())
+            putLong("observed", observed)
             putParcelable("point", PointF(100f, 200f))
             putParcelable("bounds", Rect(window.frameBounds))
             putBoolean("image", image)
@@ -1113,6 +1176,211 @@ class HoldDragServiceTest {
         PortalImageBridge.offer(DragShareSettings.readLocal(service), token, bitmap).also { accepted ->
             if (!accepted) bitmap.recycle()
         }
+
+    private fun shortFilenamePreview() {
+        service.getSharedPreferences("drag_share_settings", 0).edit().putLong("hold_duration_ms", 1200L).commit()
+        pressFilenameRow()
+        advanceHoldTo(1199L)
+        assertFalse(controller.hasGesture())
+        advanceHoldTo(1200L)
+        assertTrue(controller.isActive())
+    }
+
+    // Adding the window can itself advance Robolectric's uptime. All boundaries refer to
+    // the original DOWN, including the deadline, not to the end of a previous idleFor().
+    private fun advanceHoldTo(elapsed: Long) {
+        val held = ReflectionHelpers.getField<HoldOrigin>(source, "origin")
+        val remaining = held.downAt + elapsed - SystemClock.uptimeMillis()
+        check(remaining >= 0)
+        main.idleFor(remaining, TimeUnit.MILLISECONDS)
+    }
+
+    private fun previewContent(): CapturedContent =
+        ReflectionHelpers.getField(ReflectionHelpers.getField<Any>(controller, "session"), "payload")
+
+    @Test
+    fun aMatchingCallbackAt1210msUpgradesOnlyTheScannerOnThe1200msPreview() {
+        HoldLog.clear()
+        shortFilenamePreview()
+        val original = previewContent()
+        assertFalse(original.fileScan!!.hasCrop())
+        advanceHoldTo(1210L)
+        assertTrue(PortalImageBridge.waiting(DragShareSettings.readLocal(service)))
+        val token = requireNotNull(portalRequest())
+        val image = portalBitmap()
+        assertTrue(portalOffer(token, image))
+        main.idle()
+        assertSame(original, previewContent())
+        assertEquals(window.label, original.text)
+        assertNull(original.bitmap)
+        assertTrue(original.fileScan!!.hasPortal)
+        assertEquals(0, screenshots.count)
+        assertEquals(1, window.reads)
+        val menu = dragToMenu()
+        assertTrue(menu.any { it.isTextSegmentation() })
+        assertEquals(1, menu.count { it.key() == DropTools.RECOGNIZE })
+        assertFalse(menu.any { it.key() == DropTools.PICK_SCAN })
+        val entries = HoldLog.entries.value
+        val preview = entries.single { it.step == HoldLog.Step.PREVIEW }
+        assertEquals(1200L, entries.single { it.step == HoldLog.Step.FILE_PICK }.elapsed)
+        assertTrue(preview.elapsed in 1200L until 1210L)
+        for (step in listOf(HoldLog.Step.PORTAL_PROBE, HoldLog.Step.PORTAL_MATCH,
+                HoldLog.Step.PORTAL_RECEIVED, HoldLog.Step.PORTAL_LATE)) {
+            val entry = entries.single { it.step == step }
+            assertEquals(preview.number, entry.number)
+            assertEquals(1210L, entry.elapsed)
+        }
+        assertFalse(entries.any { it.step == HoldLog.Step.PORTAL_NONE })
+        assertFalse(HoldLog.report(service).contains(token))
+        assertFalse(HoldLog.report(service).contains(window.label))
+        val point = hoverCopy()
+        source.onPointerEvent(MotionEvent.ACTION_UP, point.x, point.y, 3700L)
+        main.idle()
+        val clipboard = service.getSystemService(android.content.ClipboardManager::class.java)
+        assertEquals(window.label, clipboard.primaryClip!!.getItemAt(0).text)
+        assertTrue(image.isRecycled)
+    }
+
+    @Test
+    fun aMatchedInFlightImageCanArriveAfterPreviewWithoutReplacingTheSharedRegion() {
+        window.label = ""
+        press("android.widget.ImageView")
+        val token = requireNotNull(portalRequest())
+        main.idleFor(1760, TimeUnit.MILLISECONDS)
+        val original = previewContent()
+        val image = portalBitmap()
+        assertTrue(portalOffer(token, image))
+        main.idle()
+        assertTrue(original.fileScan!!.hasPortal)
+        assertSame(screenshots.frame, original.bitmap)
+        assertEquals(1, screenshots.count)
+        source.onPointerEvent(MotionEvent.ACTION_CANCEL, 100f, 200f, 2020L)
+        main.idle()
+        assertTrue(image.isRecycled)
+        assertFalse(original.fileScan!!.hasCrop())
+    }
+
+    @Test
+    fun movementSealsTheScannerEvenBeforeTheMainThreadHandlesTheFirstMove() {
+        shortFilenamePreview()
+        val token = requireNotNull(portalRequest())
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 145f, 200f, 1210L)
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertNull(portalRequest())
+        assertTrue(dragToMenu().any { it.key() == DropTools.PICK_SCAN })
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.PORTAL_MOVED })
+    }
+
+    @Test
+    fun pullingEarlyThenReturningToTheOriginalPointDoesNotReopenTheImageRequest() {
+        pressFilenameRow()
+        val token = requireNotNull(portalRequest())
+        main.idleFor(1450, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 165f, 240f, 1700L)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, 200f, 1750L)
+        main.idleFor(310, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertNull(portalRequest())
+        assertFalse(previewContent().fileScan!!.hasCrop())
+    }
+
+    @Test
+    fun aSilentSwitchBeforeTheQueuedImageAttachesRejectsItEvenWithoutAWindowNotice() {
+        window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        shortFilenamePreview()
+        val image = portalBitmap()
+        assertTrue(portalOffer(requireNotNull(portalRequest()), image))
+        window.setWindows(listOf(surface(16, AccessibilityWindowInfo.TYPE_APPLICATION),
+            surface(17, AccessibilityWindowInfo.TYPE_APPLICATION, true)))
+        main.idle()
+        assertTrue(image.isRecycled)
+        assertFalse(previewContent().fileScan!!.hasCrop())
+    }
+
+    @Test
+    fun anInFlightOfferSurvivesOurVerifiedPreviewButRefusesANewSelectionInsideIt() {
+        window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        val observed = SystemClock.uptimeMillis() + 500L
+        shortFilenamePreview()
+        announce(91, service.packageName, touchedSource(), focusedPreview())
+        main.idleFor(10, TimeUnit.MILLISECONDS)
+        assertNull(portalRequest())
+        val token = requireNotNull(portalRequest(observed = observed))
+        val image = portalBitmap()
+        assertTrue(portalOffer(token, image))
+        window.setWindows(listOf(touchedSource(), focusedPreview()))
+        main.idle()
+        assertTrue(previewContent().fileScan!!.hasPortal)
+        source.cancel()
+        assertTrue(image.isRecycled)
+    }
+
+    @Test
+    fun pausingAfterPreviewRejectsAnOutstandingRequestWithoutWaitingForExpiry() {
+        shortFilenamePreview()
+        val token = requireNotNull(portalRequest())
+        DragShareSettings.fromBundle(DragShareSettings.readLocal(service).toBundle().apply {
+            putLong("pause_until_millis", System.currentTimeMillis() + 60_000L)
+        }).saveLocal(service)
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.PORTAL_DISABLED })
+    }
+
+    @Test
+    fun theExtraWindowEndsAtTheConfiguredHoldPlus250msAndNeverExtendsOnAProbe() {
+        shortFilenamePreview()
+        advanceHoldTo(1449L)
+        val token = requireNotNull(portalRequest())
+        advanceHoldTo(1450L)
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertNull(portalRequest())
+        assertTrue(dragToMenu().any { it.key() == DropTools.PICK_SCAN })
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.PORTAL_EXPIRED })
+    }
+
+    @Test
+    fun upCancelsAQueuedImageWithoutWaitingOrReusingItOnTheNextPress() {
+        shortFilenamePreview()
+        val token = requireNotNull(portalRequest())
+        val image = portalBitmap()
+        assertTrue(portalOffer(token, image))
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 1201L)
+        assertTrue(image.isRecycled)
+        assertNull(portalRequest())
+        main.idle()
+        assertFalse(controller.hasGesture())
+        window.reads = 0
+        shortFilenamePreview()
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertFalse(previewContent().fileScan!!.hasCrop())
+    }
+
+    @Test
+    fun scrollBetweenOfferAndUiDeliveryInvalidatesTheQueuedImage() {
+        shortFilenamePreview()
+        val image = portalBitmap()
+        assertTrue(portalOffer(requireNotNull(portalRequest()), image))
+        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SCROLLED))
+        main.idle()
+        assertTrue(image.isRecycled)
+        assertTrue(dragToMenu().any { it.key() == DropTools.PICK_SCAN })
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.PORTAL_REJECTED })
+    }
+
+    @Test
+    fun hidingRecognitionAfterAnOfferDiscardsTheImageAndPreservesTheFilename() {
+        shortFilenamePreview()
+        val image = portalBitmap()
+        assertTrue(portalOffer(requireNotNull(portalRequest()), image))
+        DragShareSettings.fromBundle(DragShareSettings.readLocal(service).toBundle().apply {
+            putStringArrayList("hidden_targets", arrayListOf(DropTools.RECOGNIZE))
+        }).saveLocal(service)
+        main.idle()
+        assertTrue(image.isRecycled)
+        assertEquals(window.label, previewContent().text)
+        assertFalse(previewContent().fileScan!!.hasCrop())
+    }
 
     private fun assertFileFallback(issue: HoldLog.Step, failure: HoldDiagnostics.Outcome? = null) {
         val entries = HoldLog.entries.value.filter { it.step.name.startsWith("FILE_") }

@@ -106,6 +106,51 @@ class PendingImageDropTest {
     }
 
     @Test
+    fun aLateAttachmentUsesTheDirectScanTargetAndStagesOnlyAtRelease() {
+        assertNull(filenamePreview(crop = false))
+        val owner = ReflectionHelpers.getField<Any>(controller, "session")
+        val payload = ReflectionHelpers.getField<CapturedContent>(owner, "payload")
+        val image = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        assertTrue(controller.attachScanImage(payload, image) { true })
+        assertTrue(stages.isEmpty())
+        assertNull(shadowOf(app).nextStartedActivity)
+        drop(key = DropTools.RECOGNIZE)
+        assertSame(image, stages.single())
+        callbacks.single().onStaged(first)
+        main.idle()
+        val scan = shadowOf(app).nextStartedActivity
+        assertEquals(ScanActivity::class.java.name, scan.component?.className)
+        assertNull(scan.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(first, scan.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        assertTrue(image.isRecycled)
+    }
+
+    @Test
+    fun aQueuedArrivalCannotUpgradeAHighlightedPickerEvenWhenTheMenuLaterCloses() {
+        assertNull(filenamePreview(crop = false))
+        val owner = ReflectionHelpers.getField<Any>(controller, "session")
+        val payload = ReflectionHelpers.getField<CapturedContent>(owner, "payload")
+        val image = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        fun move(x: Float, y: Float) {
+            controller.acceptPointerEvent(MotionEvent.ACTION_MOVE, x, y, SystemClock.uptimeMillis(), "root")
+            main.idleFor(300, TimeUnit.MILLISECONDS)
+        }
+        move(112f, app.resources.displayMetrics.heightPixels - 38f)
+        val picker = ReflectionHelpers.getField<List<View>>(controller, "menuItems")
+            .single { (it.tag as ShareTarget).key() == DropTools.PICK_SCAN }
+        val location = IntArray(2)
+        picker.getLocationOnScreen(location)
+        move(location[0] + picker.width / 2f, location[1] + picker.height / 2f)
+        assertSame(picker.tag, ReflectionHelpers.getField<ShareTarget?>(controller, "selectedTarget"))
+        assertFalse(controller.attachScanImage(payload, image) { true })
+        move(100f, 200f)
+        assertFalse(controller.attachScanImage(payload, image) { true })
+        assertFalse(payload.fileScan!!.hasCrop())
+        assertTrue(stages.isEmpty())
+        image.recycle()
+    }
+
+    @Test
     fun scanStagesOnlyAfterTheDropAndNeverIncludesTheFilename() {
         val bitmap = requireNotNull(filenamePreview())
         drop(key = DropTools.RECOGNIZE)

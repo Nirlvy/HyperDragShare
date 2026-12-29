@@ -81,6 +81,25 @@ class HoldMediaRegionTest {
     }
 
     @Test
+    fun aSpeedGestureOrVideoRenderingContainerShieldsThePlayerButNotItsFeedCover() {
+        val surface = node(mediaBounds, "android.view.TextureView")
+        val cover = node(mediaBounds, "android.widget.ImageView", description = "视频封面")
+        for (label in listOf("长按倍速播放", "长按屏幕 2 倍速播放", "长按快进")) {
+            val player = node(mediaBounds, description = label, longClickable = true)
+            assertTrue(select(listOf(player, cover))!!.videoBlocked)
+            val comment = node(mediaBounds, "android.widget.TextView", text = label, longClickable = true)
+            assertEquals(label, select(listOf(comment))?.candidate?.text)
+        }
+        for (id in listOf("detail_video_surface_view", "feed_player_texture", "player_render_view")) {
+            val panel = node(mediaBounds, "android.widget.FrameLayout", viewId = "app:id/$id", leaf = false)
+            assertTrue(select(listOf(panel, surface))!!.videoBlocked)
+            assertMedia(mediaBounds, select(listOf(panel, cover)))
+        }
+        val tutorial = node(mediaBounds, description = "长按倍速播放的设置方法", longClickable = true)
+        assertEquals(tutorial.contentDescription, select(listOf(tutorial))?.candidate?.text)
+    }
+
+    @Test
     fun commentsAndCoversRemainSelectableOutsideThePlayer() {
         val player = node(Rect(0, 0, 360, 200), "android.widget.VideoView")
         val hidden = node(mediaBounds, "android.widget.VideoView", visible = false)
@@ -96,7 +115,8 @@ class HoldMediaRegionTest {
     fun aBoundedCoverCanExposeOnlyAnIdOrAnAccessibilityLabel() {
         val bounds = Rect(30, 130, 190, 220)
         val card = node(Rect(12, 90, 340, 410), "android.view.ViewGroup", leaf = false)
-        for (id in listOf("cover", "iv_cover", "video_cover", "video_player_cover", "thumbnail")) {
+        for (id in listOf("cover", "iv_cover", "video_cover", "video_player_cover", "thumbnail",
+            "iv_video_cover", "cover_image", "coverImageView", "thumbnail_view")) {
             val cover = node(bounds, "android.widget.FrameLayout", viewId = "example.app:id/$id")
             assertMedia(bounds, select(listOf(card, cover)))
         }

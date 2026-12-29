@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
+import android.view.DragEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -120,6 +121,7 @@ class ShelfActivity : ComponentActivity() {
                     imageFile = { store.imageFile(it) },
                     onBack = { finish() },
                     onReload = ::refresh,
+                    onDrop = ::drop,
                     onClear = { edit { clearUnpinned() } },
                     onPin = { item -> edit { setPinned(item.id, !item.pinned) } },
                     onDelete = { item -> edit { delete(item.id) } },
@@ -187,6 +189,40 @@ class ShelfActivity : ComponentActivity() {
             entries = pending.await()
             loadFailed = false
         }
+    }
+
+    private fun drop(event: DragEvent): Boolean {
+        if (event.action != DragEvent.ACTION_DROP || busy > 0 || isFinishing || isDestroyed) return false
+        val dropped = try {
+            ShelfTransfer.parse(event.clipData, event.localState, DragShareSettings.readLocal(this))
+        } catch (_: RuntimeException) { null }
+        if (dropped == null) {
+            notify("一次只能拖入一段纯文字或一张图片")
+            return false
+        }
+        // A drop grant belongs to this Activity. Never retain the outer DragEvent or its source intent.
+        val permission = if (dropped is ShelfTransfer.Drop.Image) {
+            val grant = try { requestDragAndDropPermissions(event) } catch (_: RuntimeException) { null }
+            if (grant == null) {
+                notify("没有获得图片读取权限")
+                return false
+            }
+            grant
+        } else null
+        val app = applicationContext
+        runOperation("无法存入暂存区") {
+            try {
+                entries = withContext(ShelfWork.io) {
+                    check(ShelfTransfer.allowed(DragShareSettings.readLocal(app), dropped is ShelfTransfer.Drop.Image))
+                    ShelfTransfer.save(app, store, dropped).also { ShelfWork.scheduleCleanup(app, it) }
+                }
+                loadFailed = false
+                notify("已存入暂存区")
+            } finally {
+                permission?.release()
+            }
+        }
+        return true
     }
 
     private fun refresh() {
@@ -283,7 +319,7 @@ internal fun shelfImageSuffix(uri: Uri): String? {
     return ShareUriToken.suffix(name)
 }
 
-private fun stageShelfImage(context: Context, file: File, suffix: String): Uri {
+internal fun stageShelfImage(context: Context, file: File, suffix: String): Uri {
     if (suffix == ShareUriToken.PNG_SUFFIX) return stagePngFile(context, file)
     // An older provider can expose a JPEG. The current streaming endpoint expects PNG.
     val bitmap = decodeShelfBitmap(file, 4096) ?: throw IOException("Shelf image unavailable")
@@ -331,6 +367,7 @@ private fun ShelfScreen(
     imageFile: (ShelfItem) -> File,
     onBack: () -> Unit,
     onReload: () -> Unit,
+    onDrop: (DragEvent) -> Boolean,
     onClear: () -> Unit,
     onPin: (ShelfItem) -> Unit,
     onDelete: (ShelfItem) -> Unit,
@@ -363,62 +400,64 @@ private fun ShelfScreen(
         },
     ) { insets ->
         val body = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)
-        if (entries.isNullOrEmpty()) {
-            Column(
-                modifier = body.padding(insets).verticalScroll(rememberScrollState()).padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-            ) {
-                when {
-                    entries == null && loadFailed -> {
-                        Text("暂存区读取失败", style = MiuixTheme.textStyles.title3)
-                        TextButton(
-                            text = "重试",
-                            enabled = !busy,
-                            onClick = onReload,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                        )
+        ShelfDragArea(insets, entries != null && !busy && !confirmClear && deleteId == null, onDrop) {
+            if (entries.isNullOrEmpty()) {
+                Column(
+                    modifier = body.verticalScroll(rememberScrollState()).padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                ) {
+                    when {
+                        entries == null && loadFailed -> {
+                            Text("暂存区读取失败", style = MiuixTheme.textStyles.title3)
+                            TextButton(
+                                text = "重试",
+                                enabled = !busy,
+                                onClick = onReload,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                            )
+                        }
+                        entries == null -> CircularProgressIndicator()
+                        else -> {
+                            val context = LocalContext.current
+                            val icon = remember(context) { ActionIcon.SHELF.drawable(context).bitmap.asImageBitmap() }
+                            Image(icon, contentDescription = null, modifier = Modifier.size(56.dp))
+                            Text("暂存区还没有内容", style = MiuixTheme.textStyles.title3, textAlign = TextAlign.Center)
+                            Text(
+                                "从分享菜单选择「存入暂存区」，或在分屏时拖入一段文字或一张图片。",
+                                textAlign = TextAlign.Center,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                style = MiuixTheme.textStyles.body2,
+                            )
+                        }
                     }
-                    entries == null -> CircularProgressIndicator()
-                    else -> {
-                        val context = LocalContext.current
-                        val icon = remember(context) { ActionIcon.SHELF.drawable(context).bitmap.asImageBitmap() }
-                        Image(icon, contentDescription = null, modifier = Modifier.size(56.dp))
-                        Text("暂存区还没有内容", style = MiuixTheme.textStyles.title3, textAlign = TextAlign.Center)
+                }
+            } else {
+                LazyColumn(
+                    modifier = body.padding(horizontal = 12.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
                         Text(
-                            "把文字或图片拖到分享菜单的「存入暂存区」，就可以稍后在这里使用。",
-                            textAlign = TextAlign.Center,
+                            "长按内容可拖到其他窗口。未置顶的内容保留 7 天。",
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            style = MiuixTheme.textStyles.body2,
+                            style = MiuixTheme.textStyles.footnote1,
+                            modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = body.padding(horizontal = 12.dp),
-                contentPadding = insets,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item {
-                    Text(
-                        "未置顶的内容保留 7 天",
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        style = MiuixTheme.textStyles.footnote1,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                }
-                items(entries, key = { it.id }) { item ->
-                    ShelfCard(
-                        item = item,
-                        file = if (item.content is ShelfContent.Image) imageFile(item) else null,
-                        enabled = !busy,
-                        onPin = { onPin(item) },
-                        onDelete = { deleteId = item.id },
-                        onCopy = { onCopy(item) },
-                        onShare = { onShare(item) },
-                        onScan = onScan?.let { open -> { open(item) } },
-                    )
+                    items(entries, key = { it.id }) { item ->
+                        ShelfCard(
+                            item = item,
+                            file = if (item.content is ShelfContent.Image) imageFile(item) else null,
+                            enabled = !busy,
+                            onPin = { onPin(item) },
+                            onDelete = { deleteId = item.id },
+                            onCopy = { onCopy(item) },
+                            onShare = { onShare(item) },
+                            onScan = onScan?.let { open -> { open(item) } },
+                        )
+                    }
                 }
             }
         }
@@ -516,15 +555,17 @@ private fun ShelfCard(
             }
         }
         val content = item.content
-        if (content is ShelfContent.Text) {
-            Text(
-                content.value,
-                style = MiuixTheme.textStyles.body1,
-                maxLines = 8,
-                overflow = TextOverflow.Ellipsis,
-            )
-        } else if (file != null) {
-            ShelfImage(file)
+        Box(Modifier.fillMaxWidth().shelfDragSource(item, file, enabled)) {
+            if (content is ShelfContent.Text) {
+                Text(
+                    content.value,
+                    style = MiuixTheme.textStyles.body1,
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else if (file != null) {
+                ShelfImage(file)
+            }
         }
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(top = 14.dp),

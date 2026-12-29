@@ -111,7 +111,9 @@ internal class AccessibilityContentCaptureSource(
     }
 
     fun onPointerEvent(action: Int, x: Float, y: Float, eventTime: Long) {
+        if (action == MotionEvent.ACTION_MOVE) PortalImageBridge.moved(cardOwner, x, y)
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            PortalImageBridge.cancel(cardOwner)
             diagnostic?.finish(gestureDetector.currentGestureId(), action == MotionEvent.ACTION_CANCEL, controller.isActive())
         }
         val before = gestureDetector.state()
@@ -350,10 +352,18 @@ internal class AccessibilityContentCaptureSource(
                 if (receive && held?.id == id && pkg != null && bounds != null &&
                     bounds.contains(x.toInt(), y.toInt())
                 ) {
+                    // Automatic OCR can produce a different text payload. It keeps the original
+                    // cutoff. Only a stable image or filename preview can accept a later result.
+                    val receiveFor = held.duration + if (tryOcr) 0L else PORTAL_GRACE_MS
                     PortalImageBridge.begin(
                         cardOwner, id, pkg, bounds, PointF(x, y), 10f * service.resources.displayMetrics.density,
-                        held.downAt, held.duration, content.isImage(), file?.portalBounds,
-                    ) { observed -> origin === held && held.permitsPortalPick(service.sceneGeneration, observed) }
+                        held.downAt, receiveFor, content.isImage(), file?.portalBounds, diagnostic?.traceFor(id),
+                    ) { observed ->
+                        origin === held && inputReady() && held.permitsPortalPick(service.sceneGeneration, observed)
+                    }
+                    if (!tryOcr) mainHandler.postAtTime(
+                        { PortalImageBridge.expire(cardOwner, id) }, held.downAt + receiveFor,
+                    )
                 }
             }
         }
@@ -368,7 +378,11 @@ internal class AccessibilityContentCaptureSource(
 
     // No OCR, staging, overlay, haptic feedback or background lock before intent is confirmed.
     private fun present(id: Long, content: CapturedContent, x: Float, y: Float, tryOcr: Boolean) {
-        val portal = PortalImageBridge.finish(cardOwner, id)
+        val portal = if (tryOcr) PortalImageBridge.finish(cardOwner, id) else {
+            PortalImageBridge.finish(cardOwner, id) {
+                mainHandler.post { receiveAfterPreview(id, content) }
+            }
+        }
         val alternate = portal?.bitmap
         val scan = content.fileScan
         if (scan?.bounds != null && !scan.hasCrop()) screenshotter.cancelAll()
@@ -425,6 +439,36 @@ internal class AccessibilityContentCaptureSource(
         }
     }
 
+    private fun receiveAfterPreview(id: Long, content: CapturedContent) {
+        val result = PortalImageBridge.finish(cardOwner, id) ?: return
+        val trace = diagnostic?.traceFor(id)
+        val bitmap = result.bitmap
+        if (bitmap == null) {
+            trace?.note(result.issue)
+            return
+        }
+        val held = origin
+        val settings = DragShareSettings.readLocal(service)
+        val rejected = when {
+            held?.id != id || !gestureDetector.isDragging(id) -> HoldLog.Step.PORTAL_REJECTED
+            !inputReady() || !service.isAccessibilityCaptureEnabled(settings) ||
+                !FilenameScan.enabled(settings, content.sourcePackage, content.isImage()) -> HoldLog.Step.PORTAL_DISABLED
+            // If there was a notice, the controller's canDrop callback already verifies focus.
+            // Also catch a silent switch when a source window id was available at touch-down.
+            held.hasSourceWindow && held.dropCheck == HoldOrigin.DropCheck.NORMAL &&
+                !service.originalStillFocused(held) -> HoldLog.Step.PORTAL_REJECTED
+            !controller.attachScanImage(content, bitmap) { gestureDetector.isDragging(id) } -> HoldLog.Step.PORTAL_REJECTED
+            else -> null
+        }
+        if (rejected != null) {
+            bitmap.recycle()
+            trace?.note(rejected)
+            return
+        }
+        trace?.note(HoldLog.Step.PORTAL_BITMAP)
+        trace?.note(HoldLog.Step.PORTAL_LATE)
+    }
+
     private fun showCapturedContent(
         gestureId: Long,
         content: CapturedContent?,
@@ -441,6 +485,7 @@ internal class AccessibilityContentCaptureSource(
             settings.isAccessibilityPackageBlacklisted(content.sourcePackage) ||
             !gestureDetector.beginDragging(gestureId)
         ) {
+            PortalImageBridge.cancel(cardOwner, gestureId)
             PortalCardGuard.release(cardOwner, gestureId)
             content?.recycleIfOwned()
             return
@@ -476,7 +521,10 @@ internal class AccessibilityContentCaptureSource(
         synchronized(gestureDetector) {
             if (gestureDetector.isDragging(gestureId) && controller.hasGesture()) {
                 PortalCardGuard.claim(cardOwner, gestureId, trace = trace)
-            } else PortalCardGuard.release(cardOwner, gestureId)
+            } else {
+                PortalImageBridge.cancel(cardOwner, gestureId)
+                PortalCardGuard.release(cardOwner, gestureId)
+            }
         }
         diagnostic?.mark(gestureId, when {
             controller.isActive() -> Outcome.SHOWN
@@ -488,5 +536,6 @@ internal class AccessibilityContentCaptureSource(
 
     companion object {
         private const val TAG = "DragShare/Accessibility"
+        private const val PORTAL_GRACE_MS = 250L
     }
 }

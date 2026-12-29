@@ -46,6 +46,7 @@ internal fun WordGrid(
     words: List<IntRange>,
     selected: Set<Int>,
     onChange: (Set<Int>) -> Unit,
+    onSweep: (Boolean) -> Unit,
     modifier: Modifier,
 ) {
     // Bound the number of composed views even for long OCR results. Let text itself wrap
@@ -69,6 +70,7 @@ internal fun WordGrid(
     var finger by remember { mutableStateOf(Offset.Zero) }
     val current by rememberUpdatedState(selected)
     val change by rememberUpdatedState(onChange)
+    val sweeping by rememberUpdatedState(onSweep)
     val edge = with(LocalDensity.current) { 24.dp.toPx() }
     fun move(drag: Sweep, position: Offset) {
         val next = hits.hit(position) ?: return
@@ -112,6 +114,7 @@ internal fun WordGrid(
                                 if (abs(offset.x) <= abs(offset.y) * 1.25f) break
                                 val drag = Sweep(anchor, current)
                                 sweep = drag
+                                sweeping(true)
                                 change(sweepSelection(words, drag.baseline, anchor, anchor))
                             }
                             touch.consume()
@@ -120,6 +123,7 @@ internal fun WordGrid(
                             if (!touch.pressed) break
                         }
                     } finally {
+                        if (sweep != null) sweeping(false)
                         sweep = null
                     }
                 }

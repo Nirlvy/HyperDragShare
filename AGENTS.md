@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.20`，`versionCode 105`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.21`，`versionCode 106`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -161,6 +161,8 @@
     识别专用图片不进入普通分享和保存。高亮识别目标并真实松手前不得暂存这张图。检查
     `PortalImageBridgeTest`、`PortalTransferTest`、`PendingImageDropTest`。
 
+24. 补图只用于识别，限本次已锁定的来源与位置、未实际起拖的预览。普通图片和独立文件名最多延续到设定时长后 250 毫秒，自动取字候选沿用原期限。不得为等图推迟预览或松手，也不得在高亮后重排目标。前台暂存区的系统拖放独立于全局按压，拒绝多项、混合内容、无读权图片及自身回拖。新增分享入口要复核接收端和类型开关。回归入口为 `HoldDragServiceTest`、`PendingImageDropTest`、`ShelfTransferTest`、`SharedImageStreamTest` 和 `ScanSheetTest`。
+
 ## 代码地图
 
 - `DragMode.kt` 负责当前菜单方向提示。`PortalCardGuard.kt` 维护模块进程内当前的手势标记。
@@ -220,7 +222,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 456 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences` 和 `verifyWordSheet`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 489 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences` 和 `verifyWordSheet`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

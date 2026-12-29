@@ -7,7 +7,10 @@ internal object HoldMediaRegion {
     private val imageLabel = Regex("^(?:image|photo|picture|图片|图像|照片)$LABEL_END", RegexOption.IGNORE_CASE)
     private val videoLabel = Regex("""^(?:(?:embedded\s+)?video|视频)$LABEL_END""", RegexOption.IGNORE_CASE)
     private val playerLabel = Regex("""^(?:video\s+player|视频播放器)$LABEL_END""", RegexOption.IGNORE_CASE)
-    private val playerContainer = Regex("""(?:^|_)(?:video_player|player_(?:view|container|surface_container))$""")
+    private val speedAction = Regex("""长按(?:屏幕)?\s*(?:快进|(?:\d(?:\.\d+)?\s*)?倍速(?:播放)?)""")
+    private val playerContainer = Regex(
+        """(?:^|_)(?:video_player|player_(?:view|container|surface_container)|(?:video|player)_(?:surface|texture|render)(?:_view)?)$""",
+    )
     private val playerIds = setOf(
         "videoview", "videosurface", "videosurfaceview", "videotexture", "videotextureview",
         "videoplayer", "videoplayerview", "videoplayercontainer", "videoplayerlayout", "videoplayersurface",
@@ -27,7 +30,8 @@ internal object HoldMediaRegion {
         """(?:^|_)(?:(?:media|image|photo|video)_(?:preview|thumbnail|player|surface|view)|(?:post|media|content)_(?:image|photo|video))$""",
     )
     private val coverId = Regex(
-        """(?:(?:iv|image|media|video|video_player)_)?(?:cover|thumbnail)""", RegexOption.IGNORE_CASE,
+        """(?:iv_)?(?:(?:image|media|video|video_player)_)?(?:cover|thumbnail)(?:_?(?:image(?:_?view)?|view))?""",
+        RegexOption.IGNORE_CASE,
     )
     private val coverLabel = Regex(
         """^(?:(?:视频)?(?:封面|缩略图)|(?:video\s+)?(?:cover|thumbnail))(?=$LABEL_END)""",
@@ -134,11 +138,13 @@ internal object HoldMediaRegion {
             if (node.isControl() || name.endsWith("TextView") || name.endsWith("ImageView") || name == "Image") continue
             val id = node.viewId?.substringAfterLast('/')?.lowercase()
             if (id != null && id.replace("_", "") in playerIds) return true
-            val label = node.contentDescription.orEmpty().trimStart()
+            val label = node.contentDescription.orEmpty().trim()
             if (playerLabel.containsMatchIn(label)) return true
             // A player can expose a generic surface and put its video label on the parent.
             // Either clue on its own also occurs on still images and feed thumbnails.
-            if (name.endsWith("SurfaceView") || name.endsWith("TextureView")) surface = true
+            val render = name.endsWith("SurfaceView") || name.endsWith("TextureView")
+            if ((render || node.longClickable) && speedAction.matches(label)) return true
+            if (render) surface = true
             if (videoLabel.containsMatchIn(label) || (id != null && playerContainer.containsMatchIn(id))) video = true
         }
         return surface && video

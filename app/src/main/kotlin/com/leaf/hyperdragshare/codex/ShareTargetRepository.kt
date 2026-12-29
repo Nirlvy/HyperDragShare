@@ -27,10 +27,8 @@ internal object ShareTargetRepository {
         val seen = HashSet<String>()
 
         for (info in resolveInfos) {
-            val activity = info.activityInfo
-            if (activity == null || !activity.exported || activity.packageName == MODULE_PACKAGE) {
-                continue
-            }
+            val activity = info.activityInfo ?: continue
+            if (!TargetAvailability.allows(context, activity)) continue
             val component = ComponentName(activity.packageName, activity.name)
             if (!seen.add(component.flattenToString())) {
                 continue

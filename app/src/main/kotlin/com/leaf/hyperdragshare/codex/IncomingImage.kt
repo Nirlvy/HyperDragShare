@@ -39,6 +39,15 @@ internal object IncomingImage {
     private const val BROADER_GRANT = Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
         Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
 
+    fun externalContent(image: Uri): Boolean {
+        val provider = image.encodedAuthority ?: return false
+        return image.scheme == ContentResolver.SCHEME_CONTENT && provider.length <= 255 &&
+            authority.matches(provider) && !provider.equals(ImageStagingClient.AUTHORITY, ignoreCase = true)
+    }
+
+    fun readable(context: Context, image: Uri): Boolean = externalContent(image) &&
+        context.checkUriPermission(image, Process.myPid(), Process.myUid(), READ) == PackageManager.PERMISSION_GRANTED
+
     fun read(context: Context, incoming: Intent): Uri? {
         try {
             // Some file managers let Android resolve a VIEW type from the URI.
@@ -67,17 +76,7 @@ internal object IncomingImage {
             if (stream != null && stream != image || clip != null && clip != image ||
                 data != null && data != image
             ) return null
-            // Matching the encoded authority also excludes user IDs and escaped separators.
-            val provider = image.encodedAuthority ?: return null
-            if (image.scheme != ContentResolver.SCHEME_CONTENT || provider.length > 255 ||
-                !authority.matches(provider) || provider.equals(ImageStagingClient.AUTHORITY, ignoreCase = true)
-            ) return null
-
-            // Verify the grant itself. LocalScanner checks the provider MIME and bytes on the IO thread.
-            return image.takeIf {
-                context.checkUriPermission(it, Process.myPid(), Process.myUid(), READ) ==
-                    PackageManager.PERMISSION_GRANTED
-            }
+            return image.takeIf { readable(context, it) }
         } catch (_: RuntimeException) {
             // Malformed parcelables and revoked grants must not reach the scanner.
             return null

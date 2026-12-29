@@ -58,6 +58,7 @@ class ScanSheetTest {
         verifySheet(ScanMode.OCR)
         // Keep one native Compose frame clock per Android runtime across these windows.
         verifyHoldLogPreferences()
+        verifyShelfDrop()
         verifyWordSheet(scale = 2f, dark = true)
         verifyWordSheet(scale = 1f, dark = false)
         RuntimeEnvironment.setQualifiers("w680dp-h320dp-land-mdpi")
@@ -76,17 +77,20 @@ class ScanSheetTest {
             )
             var height = 0
             var events = 0
+            val prefs = DragShareSettings.defaults()
+            val segmented = mutableListOf<String>()
             activity.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
                     TestToolTheme(dark = first == ScanMode.OCR) {
                         ScanSheet(
                             results = results,
-                            suggest = true,
+                            prefs = prefs,
                             onRetry = { events++ },
                             onEdit = { _, _ -> events++ },
                             onCopy = { events++ },
                             onShare = { events++ },
-                            onAction = { events++ },
+                            onSegment = { segmented.add(it) },
+                            onAction = { _, _ -> events++ },
                             onBack = { events++ },
                             modifier = Modifier.onGloballyPositioned { height = it.size.height },
                         )
@@ -133,6 +137,21 @@ class ScanSheetTest {
             choose(first.title)
             assertEquals(text[first], editor())
             assertEquals(original, height)
+            assertEquals(0, events)
+            assertTrue(segmented.isEmpty())
+            choose("分词")
+            assertEquals(listOf(text[first]), segmented)
+            val edited = "修改过的内容 " + text.getValue(second).take(24)
+            choose(second.title)
+            results[second] = ScanResult.Ready(edited)
+            advance(12)
+            choose("分词")
+            assertEquals(listOf(text[first], edited), segmented)
+            results[second] = ScanResult.Ready("  ")
+            advance(12)
+            assertTrue(nodes().single { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "分词" } == true
+            }.config.contains(SemanticsProperties.Disabled))
             assertEquals(0, events)
         } finally {
             host.pause().stop().destroy()

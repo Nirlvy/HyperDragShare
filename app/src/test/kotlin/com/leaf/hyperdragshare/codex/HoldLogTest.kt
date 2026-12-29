@@ -80,6 +80,18 @@ class HoldLogTest {
     }
 
     @Test
+    fun turningDebugOnDoesNotReportAReconnectOrAnInputStop() {
+        AccessibilityRuntimeStatus.setConnected(true)
+        enable()
+        assertTrue(HoldLog.entries.value.any { it.step == Step.INITIAL_NO_INPUT })
+        assertFalse(HoldLog.entries.value.any { it.step == Step.BOUND || it.step == Step.INPUT_STOP })
+        AccessibilityRuntimeStatus.setRootInputReady(true, true)
+        AccessibilityRuntimeStatus.setRootInputReady(false)
+        assertEquals(1, HoldLog.entries.value.count { it.step == Step.INPUT_STOP })
+        assertEquals(1, HoldLog.entries.value.count { it.step == Step.FIRST_DOWN })
+    }
+
+    @Test
     fun debugOptInObservesOnlyOurSwitchAndDetachesWhenDisabled() = runBlocking {
         val before = shadowOf(resolver).getContentObservers(watched).size
         DragShareSettings.fromBundle(Bundle()).saveLocal(app)

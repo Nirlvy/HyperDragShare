@@ -21,6 +21,9 @@ internal object HoldLog {
     enum class Step(val label: String) {
         START("开始记录"), SWITCH_ON("系统开关已开"), SWITCH_OFF("系统开关已关"),
         SWITCH_UNKNOWN("无法读取系统开关"), INITIAL_OFFLINE("开始记录时服务未连接"),
+        INITIAL_NO_INPUT("开始记录时服务已连接，触摸输入尚未就绪"),
+        INITIAL_LISTENING("开始记录时服务已连接，触摸输入已就绪，等待首次按下"),
+        INITIAL_DOWN("开始记录时服务已连接，已收到按下"),
         BOUND("服务已连接"), UNBOUND("服务已解绑"),
         DESTROYED("服务已销毁"), INTERRUPT("服务收到中断"), SCREEN_OFF("屏幕关闭"),
         SCREEN_ON("屏幕点亮"), UNLOCK("已解锁"), INPUT_STOP("触摸输入停止"),
@@ -29,12 +32,20 @@ internal object HoldLog {
         INPUT_FAILED("自动重试已用完"), ATTACHED("已挂载小窗"), PREVIEW("拖动准备完成"), MOVE("已开始拖动"),
         NODE_TEXT("将页面提供的文字用于文字菜单"), OCR_TEXT("已自动提取文字，使用文字菜单"),
         REGION_IMAGE("已保留图片区域，使用图片菜单"),
+        PORTAL_PROBE("收到传送门取图回调"),
+        PORTAL_MATCH("取图来源、时间、触点和区域匹配，等待图片"),
+        PORTAL_RECEIVED("已收到本次识别图片"),
         PORTAL_BITMAP("已匹配传送门本次交付的图片，仅用于识图扫码"),
+        PORTAL_LATE("预览已显示，已在拖动前补上识别图片"),
+        PORTAL_MOVED("手指已移动，停止接收新的识别图片"),
+        PORTAL_EXPIRED("已超过本次图片接收时限"),
+        PORTAL_DISABLED("当前状态或设置不允许接收识别图片"),
+        PORTAL_INVALID("传送门返回的图片不可用"),
         PORTAL_TEXT("传送门只交付了文件名，没有可识别图片"),
         PORTAL_NONE("未在有效按压期内收到传送门取图回调"),
         PORTAL_MISMATCH("回调与按压来源、时间或区域不匹配"),
-        PORTAL_REJECTED("回调到达时页面已变化、按压已过期或规则不允许取图"),
-        PORTAL_PENDING("回调已匹配，预览前没有收到可用图片"),
+        PORTAL_REJECTED("页面或手势已变化，未使用本次图片"),
+        PORTAL_PENDING("回调已匹配，截止时没有收到可用图片"),
         PORTAL_UNSUPPORTED("收到回调，未取得可匹配的图片或文字信息"),
         PORTAL_CARD_SKIPPED("传送门请求挂载浮卡，本次已通知跳过"),
         PORTAL_CARD_ALLOWED("传送门请求挂载浮卡，当前未接管，已放行"),
@@ -125,8 +136,12 @@ internal object HoldLog {
         sequence = history.value.maxOfOrNull { it.number } ?: 0L
         record(Step.START)
         val input = AccessibilityRuntimeStatus.input.value
-        record(if (input.connected) Step.BOUND else Step.INITIAL_OFFLINE)
-        if (input.connected) inputChanged(input)
+        record(when {
+            !input.connected -> Step.INITIAL_OFFLINE
+            input.receivedDown -> Step.INITIAL_DOWN
+            input.listening -> Step.INITIAL_LISTENING
+            else -> Step.INITIAL_NO_INPUT
+        })
         val initialGeneration = generation
         observer = CoroutineScope(Dispatchers.IO).launch {
             var initial = true

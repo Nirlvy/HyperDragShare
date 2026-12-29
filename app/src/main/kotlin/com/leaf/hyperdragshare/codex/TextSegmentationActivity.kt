@@ -12,7 +12,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -22,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +77,7 @@ class TextSegmentationActivity : ComponentActivity() {
                             }
                             loading = false
                         }
-                        WordSheet(result, loading, ::perform, ::finish)
+                        WordSheet(result, loading, ::perform, ::finish, ::performSuggestion)
                     }
                 }
             }
@@ -90,6 +93,16 @@ class TextSegmentationActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("request", request)
         super.onSaveInstanceState(outState)
+    }
+
+    private fun performSuggestion(target: ShareTarget, value: String) {
+        val content = CapturedContent.text(value, null, null) ?: return
+        val launched = try {
+            PickerTargets.choose(this, content, null, target)
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!launched) Toast.makeText(this, "此操作暂不可用", Toast.LENGTH_SHORT).show()
     }
 
     private fun perform(action: WordAction, value: String) {
@@ -147,6 +160,7 @@ internal fun WordSheet(
     loading: Boolean,
     onAction: (WordAction, String) -> Unit,
     onDismiss: () -> Unit,
+    onSuggestion: (ShareTarget, String) -> Unit,
 ) {
     var chosen by rememberSaveable { mutableStateOf(intArrayOf()) }
     var expanded by rememberSaveable { mutableStateOf(intArrayOf()) }
@@ -165,11 +179,44 @@ internal fun WordSheet(
         val canSplit = remember(words, selected) {
             words.any { it.first in selected && result.canSplit(it) }
         }
-        fun send(action: WordAction) {
-            val value = result.selectedText(words, selected)
-            if (value.isNotBlank()) onAction(action, value)
+        // Keep the viewport and its edge-scroll thresholds fixed while a finger sweeps through words.
+        var frozenActions by remember(result) { mutableStateOf<List<ShareTarget>?>(null) }
+        val selectedText = if (frozenActions != null) "" else remember(result, words, selected) {
+            result.selectedText(words, selected)
         }
-        WordGrid(result.text, words, selected, { chosen = it.toIntArray() }, Modifier.weight(1f))
+        val context = LocalContext.current
+        val actions = frozenActions ?: key(selectedText) {
+            val targets by produceState<List<ShareTarget>>(emptyList()) {
+                if (selectedText.isNotBlank()) {
+                    value = withContext(Dispatchers.Default) {
+                        val prefs = DragShareSettings.readLocal(context)
+                        QuickMenu.textActions(context, prefs, selectedText, includeSearch = false)
+                    }
+                }
+            }
+            targets
+        }
+        fun send(action: WordAction) {
+            if (selectedText.isNotBlank()) onAction(action, selectedText)
+        }
+        WordGrid(
+            result.text, words, selected,
+            onChange = { chosen = it.toIntArray() },
+            onSweep = { sweeping -> frozenActions = if (sweeping) actions else null },
+            modifier = Modifier.weight(1f),
+        )
+        if (actions.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (target in actions) {
+                    TextToolAction(target, target.label.toString(), enabled = frozenActions == null) {
+                        onSuggestion(target, selectedText)
+                    }
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (active) "已选 ${selected.size} 项" else "点按或滑动选词",

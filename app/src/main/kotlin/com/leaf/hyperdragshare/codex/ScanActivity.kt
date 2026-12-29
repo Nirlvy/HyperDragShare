@@ -11,19 +11,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -38,8 +41,6 @@ import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.net.URI
-import java.net.URISyntaxException
 
 class ScanActivity : ScanPanelActivity() {
     companion object {
@@ -145,7 +146,7 @@ abstract class ScanPanelActivity : ComponentActivity() {
             ToolTheme(dark) {
                 ScanSheet(
                     results = session.results.filterKeys { it in modes },
-                    suggest = prefs.suggestions,
+                    prefs = prefs,
                     onRetry = {
                         val enabled = enabledModes()
                         if (enabled.isEmpty()) finish() else session.retry(resolver, image, enabled)
@@ -156,6 +157,7 @@ abstract class ScanPanelActivity : ComponentActivity() {
                             .onFailure { toast("无法复制识别结果") }
                     },
                     onShare = ::shareText,
+                    onSegment = ::segment,
                     onAction = ::openAction,
                     onBack = ::finish,
                 )
@@ -171,7 +173,20 @@ abstract class ScanPanelActivity : ComponentActivity() {
         }
     }
 
-    private fun openAction(action: SuggestedAction) {
+    private fun segment(text: String) {
+        val prefs = DragShareSettings.readLocal(this)
+        if (!canSegmentScan(prefs) || text.isBlank()) return
+        try {
+            startActivity(TextSegmentationActivity.createIntent(text))
+        } catch (_: RuntimeException) {
+            toast("无法打开文本分词")
+        }
+    }
+
+    private fun openAction(mode: ScanMode, action: SuggestedAction) {
+        val prefs = DragShareSettings.readLocal(this)
+        if (mode !in enabledModes(prefs) || !prefs.isTargetVisible(action.key) ||
+            (mode == ScanMode.OCR && !prefs.suggestions)) return
         try {
             val intent = if (action.kind == SuggestedAction.Kind.LINK) {
                 val uri = scanWebLink(action.value) ?: return
@@ -187,6 +202,9 @@ abstract class ScanPanelActivity : ComponentActivity() {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 }
+
+internal fun canSegmentScan(prefs: DragShareSettings): Boolean =
+    prefs.textSharingEnabled && !prefs.isPaused() && prefs.isTargetVisible(DragShareSettings.TARGET_TEXT_SEGMENTATION)
 
 private class ScanSession : ViewModel() {
     private val state = mutableStateMapOf<ScanMode, ScanResult>()
@@ -218,12 +236,13 @@ private class ScanSession : ViewModel() {
 @Composable
 internal fun ScanSheet(
     results: Map<ScanMode, ScanResult>,
-    suggest: Boolean,
+    prefs: DragShareSettings,
     onRetry: () -> Unit,
     onEdit: (ScanMode, String) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
-    onAction: (SuggestedAction) -> Unit,
+    onSegment: (String) -> Unit,
+    onAction: (ScanMode, SuggestedAction) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -263,7 +282,19 @@ internal fun ScanSheet(
             }
             return@ToolSheet
         }
-        val action = remember(mode, current.text, suggest) { scanAction(mode, current.text, suggest) }
+        val context = LocalContext.current
+        val action = key(mode, current.text, prefs) {
+            val item by produceState<ShareTarget?>(null) {
+                value = withContext(Dispatchers.Default) {
+                    scanAction(mode, current.text, prefs.suggestions)?.let { SmartActions.target(context, it, prefs) }
+                }
+            }
+            item
+        }
+        val segment = remember(context, prefs) {
+            if (canSegmentScan(prefs)) ShareTarget.textSegmentation(ShareTargetRepository.loadTextSegmentationIcon(context))
+            else null
+        }
         val error = failure?.takeUnless { working }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val line = with(LocalDensity.current) { 24.sp.toDp() }
@@ -271,7 +302,7 @@ internal fun ScanSheet(
             // Keep the actions pinned during normal reading. A short landscape window
             // or the soft keyboard may leave less than a line for the editor.
             val tabs = if (available.size > 1) tabHeight + 10.dp else 0.dp
-            val extra = if (action != null) maxOf(48.dp, line) + 10.dp else 0.dp
+            val extra = if (action != null || segment != null) maxOf(48.dp, line) + 10.dp else 0.dp
             // Partial failures may add a multiline message as well as a link and retry control.
             val compact = error != null || maxHeight < tabs + extra + line + 100.dp
             val width = maxWidth
@@ -311,20 +342,41 @@ internal fun ScanSheet(
                         ScanTextAction("重试", onRetry)
                     }
                 }
-                if (action != null) {
-                    ScanTextAction(
-                        text = if (action.kind == SuggestedAction.Kind.LINK) "打开网页" else action.kind.label,
-                        onClick = { onAction(action) },
-                        modifier = Modifier.align(Alignment.End),
-                    )
-                }
                 val enabled = current.text.isNotBlank()
+                if (segment != null || action != null) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (segment != null) TextToolAction(segment, "分词", enabled) { onSegment(current.text) }
+                        action?.suggestion?.let { suggestion ->
+                            val label = if (suggestion.kind == SuggestedAction.Kind.LINK) "打开网页" else suggestion.kind.label
+                            TextToolAction(action, label) { onAction(mode, suggestion) }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ToolButton("分享", { onShare(current.text) }, Modifier.weight(1f), enabled = enabled)
                     ToolButton("复制", { onCopy(current.text) }, Modifier.weight(1f), primary = true, enabled = enabled)
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun TextToolAction(
+    target: ShareTarget, label: String, enabled: Boolean = true, onClick: () -> Unit,
+) {
+    Row(
+        Modifier.clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TargetIcon(target, size = 24.dp)
+        val colors = MiuixTheme.colorScheme
+        Text(label, color = if (enabled) colors.primary else colors.disabledOnSecondary, fontSize = 14.sp)
     }
 }
 
@@ -347,23 +399,9 @@ internal fun scanAction(mode: ScanMode, text: String, suggest: Boolean): Suggest
     if (!suggest) return null
     val action = SmartActions.detect(text).firstOrNull() ?: return null
     return when (action.kind) {
-        SuggestedAction.Kind.DIAL, SuggestedAction.Kind.MAP, SuggestedAction.Kind.CALENDAR -> action
+        SuggestedAction.Kind.DIAL, SuggestedAction.Kind.MAP, SuggestedAction.Kind.CALENDAR,
+        SuggestedAction.Kind.DELIVERY, SuggestedAction.Kind.TRANSLATE, SuggestedAction.Kind.SHOP -> action
         SuggestedAction.Kind.LINK -> action.takeIf { scanWebLink(text) != null && it.value == text.trim() }
         else -> null
     }
-}
-
-internal fun scanWebLink(value: String): Uri? {
-    val text = value.trim()
-    val parsed = try {
-        URI(text)
-    } catch (_: URISyntaxException) {
-        return null
-    }
-    if (parsed.rawAuthority.isNullOrEmpty() || parsed.rawUserInfo != null ||
-        (!parsed.scheme.equals("http", ignoreCase = true) && !parsed.scheme.equals("https", ignoreCase = true))
-    ) return null
-
-    val uri = text.toUri().normalizeScheme()
-    return uri.takeUnless { it.host.isNullOrBlank() }
 }

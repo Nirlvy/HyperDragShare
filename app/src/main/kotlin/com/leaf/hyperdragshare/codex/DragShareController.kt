@@ -1919,8 +1919,32 @@ internal class DragShareController(
         removeGestureViews(true)
     }
 
-    private fun mayScanFile(owner: Session): Boolean {
+    // Main thread only. The preview, original image encoder and target order stay intact.
+    // Once dragging starts, even hiding and reopening a menu must keep its original tools.
+    fun attachScanImage(content: CapturedContent, bitmap: Bitmap, stillDown: () -> Boolean): Boolean {
+        val owner = session ?: return false
+        if (portal || !active || owner.payload !== content || owner.holdPreviewPoint == null ||
+            menuShown || selectedTarget != null || content.fileScan?.hasPortal == true
+        ) return false
         val latest = DragShareSettings.readLocal(context)
+        if (!mayScanFile(owner, latest) || !stillDown()) return false
+        if (!content.isImage() && content.fileScan?.hasCrop() != true) {
+            val picker = shareTargets.singleOrNull { it.key() == DropTools.PICK_SCAN } ?: return false
+            val scan = DropTools.fileScan(context, latest, pick = false)
+            shareTargets = shareTargets.map { if (it === picker) scan else it }
+            if (isCircleStyle()) {
+                circleMenuView?.setTargets(shareTargets)
+            } else {
+                // Linear and modern menus have not been attached yet.
+                modernMenuWindow?.dispose()
+                createMenu()
+            }
+        }
+        content.preferPortal(bitmap)
+        return true
+    }
+
+    private fun mayScanFile(owner: Session, latest: DragShareSettings = DragShareSettings.readLocal(context)): Boolean {
         val pkg = owner.payload.sourcePackage
         return !destroyed && session === owner && !owner.cancelled &&
             FilenameScan.enabled(latest, pkg, owner.payload.isImage()) && !AccessibilityBlacklist.isBlocked(context, latest, pkg) &&

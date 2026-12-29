@@ -89,9 +89,13 @@ internal object CustomActions {
         }
     }
 
-    /** Target discovery only handles local rules; it doesn't resolve or open a URL. */
-    fun targets(context: Context, encoded: String, text: String): List<ShareTarget> {
-        val rules = visibleRules(encoded, text)
+    fun targets(
+        context: Context,
+        encoded: String,
+        text: String,
+        available: (Rule) -> Boolean = { true },
+    ): List<ShareTarget> {
+        val rules = matchingRules(encoded, text).filter(available).take(MAX_VISIBLE).toList()
         if (rules.isEmpty()) return emptyList()
         val badge = ActionIcon.CUSTOM.drawable(context)
         return rules.map { rule ->
@@ -99,13 +103,17 @@ internal object CustomActions {
         }
     }
 
-    fun launch(context: Context, encoded: String, key: String, text: String): Boolean {
-        val rule = visibleRules(encoded, text).firstOrNull { it.key == key } ?: return false
+    fun intent(rule: Rule, text: String): Intent? {
         val value = URLEncoder.encode(text, Charsets.UTF_8.name()).replace("+", "%20").replace("*", "%2A")
-        val uri = parseUri(rule.template.replace(PLACEHOLDER, value)) ?: return false
-        val intent = Intent(Intent.ACTION_VIEW, uri.toASCIIString().toUri().normalizeScheme())
+        val uri = parseUri(rule.template.replace(PLACEHOLDER, value)) ?: return null
+        return Intent(Intent.ACTION_VIEW, uri.toASCIIString().toUri().normalizeScheme())
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun launch(context: Context, encoded: String, key: String, text: String): Boolean {
+        val rule = matchingRules(encoded, text).firstOrNull { it.key == key } ?: return false
+        val intent = intent(rule, text) ?: return false
         return try {
             context.startActivity(intent)
             true
@@ -116,12 +124,10 @@ internal object CustomActions {
         }
     }
 
-    private fun visibleRules(encoded: String, text: String): List<Rule> {
-        if (text.length > MAX_TEXT || text.isBlank()) return emptyList()
+    private fun matchingRules(encoded: String, text: String): Sequence<Rule> {
+        if (text.length > MAX_TEXT || text.isBlank()) return emptySequence()
         return decode(encoded).asSequence()
             .filter { it.enabled && text.contains(it.keyword, ignoreCase = true) }
-            .take(MAX_VISIBLE)
-            .toList()
     }
 
     private fun isValidTemplate(template: String): Boolean {

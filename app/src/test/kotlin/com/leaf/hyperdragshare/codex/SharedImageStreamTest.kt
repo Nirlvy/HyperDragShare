@@ -3,6 +3,8 @@ package com.leaf.hyperdragshare.codex
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
@@ -53,6 +55,31 @@ class SharedImageStreamTest {
         }
         provider.attachInfo(app, ProviderInfo().apply { authority = "test.attachment" })
         ShadowContentResolver.registerProviderInternal("test.attachment", provider)
+    }
+
+    @Test
+    fun shelfImportsOnlyTheGrantedSingleImageAndPreservesItsPng() {
+        register()
+        val store = ShelfWork.store(app)
+        val drop = ShelfTransfer.Drop.Image(uri)
+        var granted = false
+        val host = object : ContextWrapper(app) {
+            override fun checkUriPermission(target: Uri, pid: Int, uid: Int, flags: Int): Int =
+                if (granted && target == uri && flags == android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+        }
+        assertThrows(IOException::class.java) { ShelfTransfer.save(host, store, drop) }
+        assertEquals(0, reads)
+        granted = true
+        file.writeText("not image bytes")
+        assertThrows(IOException::class.java) { ShelfTransfer.save(host, store, drop) }
+        assertTrue(store.list().isEmpty())
+        val bitmap = Bitmap.createBitmap(150, 110, Bitmap.Config.ARGB_8888)
+        file.outputStream().use { BitmapEncoder.writePng(bitmap, it) }
+        bitmap.recycle()
+        val item = ShelfTransfer.save(host, store, drop).single()
+        assertArrayEquals(file.readBytes(), store.imageFile(item).readBytes())
+        assertEquals(2, reads)
     }
 
     @Test

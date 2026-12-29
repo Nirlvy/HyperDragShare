@@ -168,7 +168,7 @@ class DragShareAccessibilityService : AccessibilityService() {
             }
             val ownOverlay = preview && own && announced?.type == TYPE_ACCESSIBILITY_OVERLAY
             if (ownOverlay) {
-                held.previewOverlay = id
+                held.previewOverlays.add(id)
                 trace?.note(HoldLog.Step.OWN_OVERLAY)
                 // Without an original id a passive preview alone can stay up, but cannot authorize a drop.
                 if (!held.hasSourceWindow && current.size == 1 && !current.single().isFocused) {
@@ -195,7 +195,9 @@ class DragShareAccessibilityService : AccessibilityService() {
                 trace?.note(HoldLog.Step.PORTAL_OVERLAY)
             }
             if (!current.retainsSource(held, trace)) return@checkWindows false
-            if (portal && (portalOverlay || card != null)) held.retainPortalPick(sceneGeneration, noticedAt)
+            if ((ownOverlay && id in held.previewOverlays) || (portal && (portalOverlay || card != null))) {
+                held.retainPortalPick(sceneGeneration, noticedAt)
+            }
             if (ownOverlay || portalOverlay || card != null) return@checkWindows true
             when (announced?.type) {
                 TYPE_INPUT_METHOD, TYPE_SYSTEM, TYPE_ACCESSIBILITY_OVERLAY -> {
@@ -203,7 +205,10 @@ class DragShareAccessibilityService : AccessibilityService() {
                     return@checkWindows true
                 }
             }
-            if (!preview) {
+            // An early Taplus pane may not have an interactive window at all.
+            // Keep only the already frozen content while the original alone owns
+            // focus and activity. This grants no overlay identity or image callback.
+            if (!preview && (!portal || announced != null || !current.sourceAloneInFront(held))) {
                 trace?.note(HoldLog.Step.EARLY_NOTICE)
                 return@checkWindows false
             }
@@ -221,6 +226,11 @@ class DragShareAccessibilityService : AccessibilityService() {
         current.retainsSource(held)
     }
 
+    private fun List<AccessibilityWindowInfo>.sourceAloneInFront(held: HoldOrigin): Boolean {
+        val front = singleOrNull { it.isFocused || it.isActive } ?: return false
+        return front.isFocused && front.isActive && front.type == TYPE_APPLICATION && held.ownsWindow(front.id)
+    }
+
     // Portal 4.2.1. Compare the window metadata in place, never store or log the title.
     private fun AccessibilityWindowInfo.isPortalCard() =
         id >= 0 && type == TYPE_SYSTEM && title?.let { "TaplusMainFloatView".contentEquals(it) } == true
@@ -229,6 +239,9 @@ class DragShareAccessibilityService : AccessibilityService() {
     // Apply the same checks on the initial notice, later focus changes and the actual drop.
     private fun List<AccessibilityWindowInfo>.retainsSource(held: HoldOrigin, trace: HoldLog.Trace? = null): Boolean {
         val original = firstOrNull { held.ownsWindow(it.id) && it.type == TYPE_APPLICATION }
+        held.previewOverlays.removeAll { id ->
+            none { it.id == id && it.type == TYPE_ACCESSIBILITY_OVERLAY && it.displayId == original?.displayId }
+        }
         var overlayFocused = false
         var portalInFront = false
         for (window in this) {
@@ -241,7 +254,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 continue
             }
             val knownOverlay = when (window.type) {
-                TYPE_ACCESSIBILITY_OVERLAY -> window.id == held.previewOverlay
+                TYPE_ACCESSIBILITY_OVERLAY -> window.id in held.previewOverlays && none { it !== window && it.isFocused }
                 TYPE_SYSTEM -> window.id == held.portalOverlay && (!held.portalNeedsTitle ||
                     original?.isActive == true && none { it !== window && it.isFocused } && window.isPortalCard())
                 else -> false

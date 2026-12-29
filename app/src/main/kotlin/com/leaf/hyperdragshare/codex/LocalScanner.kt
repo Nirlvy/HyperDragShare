@@ -44,19 +44,29 @@ internal object LocalScanner {
         val source = if (ImageStagingClient.isOwnAuthority(uri)) {
             ImageDecoder.createSource(resolver, uri)
         } else {
-            require(uri.scheme == ContentResolver.SCHEME_CONTENT && resolver.getType(uri)?.startsWith("image/") == true)
-            // A shared attachment may arrive via a pipe with no declared length. Use one
-            // read grant, cap the actual bytes before decoding, and never persist a copy.
-            val limit = ShelfStore.MAX_IMAGE_BYTES.toInt()
-            val file = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("Image unavailable")
-            val data = file.use {
-                val size = it.length
-                if (size == 0L || size > limit) throw IOException("Invalid image size")
-                it.createInputStream().use { input -> input.readNBytes(limit + 1) }
-            }
-            if (data.isEmpty() || data.size > limit) throw IOException("Invalid image size")
-            ImageDecoder.createSource(data)
+            ImageDecoder.createSource(readSharedBytes(resolver, uri))
         }
+        return decode(source)
+    }
+
+    internal fun readSharedBytes(resolver: ContentResolver, uri: Uri): ByteArray {
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT && resolver.getType(uri)?.startsWith("image/") == true)
+        // A shared attachment may arrive via a pipe with no declared length. Use one
+        // read grant, cap the actual bytes before decoding.
+        val limit = ShelfStore.MAX_IMAGE_BYTES.toInt()
+        val file = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("Image unavailable")
+        val data = file.use {
+            val size = it.length
+            if (size == 0L || size > limit) throw IOException("Invalid image size")
+            it.createInputStream().use { input -> input.readNBytes(limit + 1) }
+        }
+        if (data.isEmpty() || data.size > limit) throw IOException("Invalid image size")
+        return data
+    }
+
+    internal fun decodeSharedBytes(bytes: ByteArray): Bitmap = decode(ImageDecoder.createSource(bytes))
+
+    private fun decode(source: ImageDecoder.Source): Bitmap {
         return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
