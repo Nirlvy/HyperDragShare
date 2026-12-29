@@ -11,8 +11,16 @@ internal class CapturedContent private constructor(
     val sourcePackage: String?,
     sourceBounds: Rect?,
     val bitmapOwnedByDragShare: Boolean,
-    val fileScan: FilenameScan? = null,
+    fileScan: FilenameScan? = null,
 ) {
+    var fileScan: FilenameScan? = fileScan
+        private set
+
+    fun preferPortal(bitmap: Bitmap) {
+        val scan = fileScan ?: FilenameScan.portalOnly().also { fileScan = it }
+        scan.preferPortal(bitmap)
+    }
+
     enum class Kind {
         TEXT,
         IMAGE,

@@ -1,6 +1,7 @@
 package com.leaf.hyperdragshare.codex
 
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -75,7 +76,7 @@ internal class AccessibilityContentCaptureSource(
                     val enabled = service.isAccessibilityCaptureEnabled(settings) && inputReady()
                     diagnostic?.start(gestureId, enabled, settings.holdDurationMs, downAt)
                     if (!enabled) return null
-                    origin = HoldOrigin(gestureId, downAt, service.sceneGeneration)
+                    origin = HoldOrigin(gestureId, downAt, service.sceneGeneration, settings.holdDurationMs)
                     return settings.holdDurationMs
                 }
 
@@ -91,6 +92,7 @@ internal class AccessibilityContentCaptureSource(
 
                 override fun onGestureCancelled(gestureId: Long) {
                     PortalCardGuard.release(cardOwner, gestureId)
+                    PortalImageBridge.cancel(cardOwner, gestureId)
                     origin = null
                     service.trace("gesture=" + gestureId + " cancelled")
                     screenshotter.cancelAll()
@@ -114,6 +116,7 @@ internal class AccessibilityContentCaptureSource(
         gestureDetector.onPointerEvent(action, x, y, eventTime)
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             PortalCardGuard.release(cardOwner)
+            PortalImageBridge.cancel(cardOwner)
             origin = null
         }
         val after = gestureDetector.state()
@@ -136,6 +139,7 @@ internal class AccessibilityContentCaptureSource(
 
     fun cancel() {
         gestureDetector.cancel()
+        PortalImageBridge.cancel(cardOwner)
         PortalCardGuard.release(cardOwner)
         screenshotter.cancelAll()
         controller.cancelActiveSession()
@@ -332,10 +336,27 @@ internal class AccessibilityContentCaptureSource(
         diagnostic?.mark(id, Outcome.HELD)
         content.fileScan?.let { sampleFileTile(id, it) }
         service.trace("gesture=$id original content retained kind=${content.kind}")
+        val held = origin
+        val pkg = content.sourcePackage
+        val bounds = content.sourceBounds
+        val file = content.fileScan
+        val eligible = content.isImage() || file?.allowPortal == true
+        val receive = eligible && FilenameScan.enabled(DragShareSettings.readLocal(service), pkg, content.isImage())
         synchronized(gestureDetector) {
-            if (gestureDetector.isCapturing(id)) PortalCardGuard.claim(cardOwner, id)
+            if (gestureDetector.isCapturing(id)) {
+                PortalCardGuard.claim(cardOwner, id)
+                if (receive && held?.id == id && pkg != null && bounds != null &&
+                    bounds.contains(x.toInt(), y.toInt())
+                ) {
+                    PortalImageBridge.begin(
+                        cardOwner, id, pkg, bounds, PointF(x, y), 10f * service.resources.displayMetrics.density,
+                        held.downAt, held.duration, content.isImage(),
+                    ) { origin === held && held.matchesScene(service.sceneGeneration) }
+                }
+            }
         }
         gestureDetector.afterIntent(id, onDiscard = {
+            PortalImageBridge.cancel(cardOwner, id)
             PortalCardGuard.release(cardOwner, id)
             content.recycleIfOwned()
         }) {
@@ -345,6 +366,24 @@ internal class AccessibilityContentCaptureSource(
 
     // No OCR, staging, overlay, haptic feedback or background lock before intent is confirmed.
     private fun present(id: Long, content: CapturedContent, x: Float, y: Float, tryOcr: Boolean) {
+        val portal = PortalImageBridge.finish(cardOwner, id)
+        val alternate = portal?.bitmap
+        val scan = content.fileScan
+        if (scan?.bounds != null && !scan.hasCrop()) screenshotter.cancelAll()
+        if (alternate != null) {
+            val latest = DragShareSettings.readLocal(service)
+            if (gestureDetector.isCapturing(id) && FilenameScan.enabled(latest, content.sourcePackage, content.isImage()) &&
+                !AccessibilityBlacklist.isBlocked(service, latest, content.sourcePackage)
+            ) {
+                content.preferPortal(alternate)
+                diagnostic?.traceFor(id)?.note(HoldLog.Step.PORTAL_BITMAP)
+                showCapturedContent(id, content, x, y)
+                return
+            }
+            alternate.recycle()
+        } else if (scan != null && gestureDetector.isCapturing(id)) {
+            diagnostic?.traceFor(id)?.note(if (portal?.sawText == true) HoldLog.Step.PORTAL_TEXT else HoldLog.Step.PORTAL_NONE)
+        }
         val bitmap = content.bitmap
         if (!tryOcr || bitmap == null) {
             showCapturedContent(id, content, x, y)
@@ -404,20 +443,18 @@ internal class AccessibilityContentCaptureSource(
             content?.recycleIfOwned()
             return
         }
-        // A short hold may reach the menu before the optional screenshot returns.
-        // Release the exclusive screenshot request now so the next press can sample.
-        if (content.fileScan?.bounds != null && !content.fileScan.hasCrop()) screenshotter.cancelAll()
         val trace = diagnostic?.traceFor(gestureId)
         if (trace != null) {
             val scan = content.fileScan
             val step = when {
                 content.isImage() -> HoldLog.Step.REGION_IMAGE
+                scan?.hasPortal == true -> null
                 scan != null && FilenameScan.enabled(settings, content.sourcePackage) ->
                     if (scan.hasCrop()) HoldLog.Step.FILE_REGION else HoldLog.Step.FILE_PICK
                 fromOcr -> HoldLog.Step.OCR_TEXT
                 else -> HoldLog.Step.NODE_TEXT
             }
-            trace.note(step)
+            if (step != null) trace.note(step)
             if (step == HoldLog.Step.FILE_PICK) trace.note(scan?.unavailable ?: trace.fileIssue, trace.fileFailure)
         }
         // UP may arrive on the input thread while the main thread is preparing the menu.
@@ -428,7 +465,7 @@ internal class AccessibilityContentCaptureSource(
         // UP clears origin on the input thread before the main thread handles the drop.
         val held = origin?.takeIf { it.id == gestureId }
         controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY()) {
-            when (held?.dropCheck) {
+            gestureDetector.currentGestureId() == gestureId && when (held?.dropCheck) {
                 HoldOrigin.DropCheck.NORMAL -> true
                 HoldOrigin.DropCheck.VERIFY_FOCUS -> service.originalStillFocused(held)
                 HoldOrigin.DropCheck.CANCELLED, null -> false

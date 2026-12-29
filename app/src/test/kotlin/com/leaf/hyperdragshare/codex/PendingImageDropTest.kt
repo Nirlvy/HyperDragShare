@@ -33,10 +33,11 @@ class PendingImageDropTest {
     private val clipboard = app.getSystemService(ClipboardManager::class.java)
     private val main = shadowMainLooper()
     private val callbacks = mutableListOf<ImageStagingClient.Callback>()
+    private val stages = mutableListOf<Bitmap?>()
     private val saved = LinkedBlockingQueue<Bitmap>()
     private val controller = DragShareController(
         app, OverlayWindowPolicy.accessibility(),
-        stageImage = { _, _, callback -> callbacks.add(callback) },
+        stageImage = { _, bitmap, callback -> stages.add(bitmap); callbacks.add(callback) },
         saveImage = { _, bitmap -> saved.add(requireNotNull(bitmap)); Uri.EMPTY },
     )
     private val settings = DragShareSettings.fromBundle(Bundle().apply {
@@ -76,6 +77,32 @@ class PendingImageDropTest {
         controller.onRootDragSessionStarted(100f, 100f)
         assertTrue(callbacks.isEmpty())
         return bitmap
+    }
+
+    @Test
+    fun aLatePreviewEncoderCannotWinAgainstADropOnThePortalImageScanner() {
+        settings.saveLocal(app)
+        val visible = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val portal = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val content = requireNotNull(CapturedContent.image(visible, "sample.app", null, true))
+        content.preferPortal(portal)
+        controller.show(content, 100f, 100f, settings)
+        controller.onRootDragSessionStarted(100f, 100f)
+        assertSame(visible, stages.single())
+        drop(key = DropTools.RECOGNIZE)
+        assertSame(portal, stages[1])
+        callbacks[0].onStaged(first)
+        main.idle()
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertNotNull(anchor)
+        callbacks[1].onStaged(second)
+        main.idle()
+        val scan = shadowOf(app).nextStartedActivity
+        assertEquals(ScanActivity::class.java.name, scan.component?.className)
+        assertEquals(second, scan.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertTrue(portal.isRecycled)
+        assertNull(anchor)
     }
 
     @Test

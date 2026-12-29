@@ -595,7 +595,7 @@ private fun HomeActionsCard(
         if (portalInScope || restarting) ArrowPreference(
             title = if (restarting) "正在重启传送门…" else "重启传送门",
             startAction = { OptionIcon(ActionIcon.RESTART) },
-            summary = if (restarting) "正在确认传送门进程" else "模块更新后仍出现重复浮卡时使用，需要 Root 权限",
+            summary = if (restarting) "正在确认传送门进程" else "模块更新后仍出现重复浮卡或未收到传送门图片时使用，需要 Root 权限",
             enabled = !restarting,
             onClick = { ActivationMonitor.restartPortal(context) },
         )

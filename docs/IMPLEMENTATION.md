@@ -1,6 +1,6 @@
 # HyperDragShare 完整实现说明
 
-本文记录 HyperDragShare `1.9.17`（`versionCode 102`）的输入、内容识别、菜单与分享流程。按住至设定时长后显示预览，用同一根手指拖到已高亮的目标，松手才执行。简洁和现代样式支持上、下、左、右或近手侧，流光从底部展开，环形可从左右侧展开。旧传送门取词和多手势实现可查阅 [1.9.11 时的说明](https://github.com/Nirlvy/HyperDragShare/blob/v1.9.11/docs/IMPLEMENTATION.md)。
+本文记录 HyperDragShare `1.9.18`（`versionCode 103`）的输入、内容识别、菜单与分享流程。按住至设定时长后显示预览，用同一根手指拖到已高亮的目标，松手才执行。简洁和现代样式支持上、下、左、右或近手侧，流光从底部展开，环形可从左右侧展开。旧传送门取词和多手势实现可查阅 [1.9.11 时的说明](https://github.com/Nirlvy/HyperDragShare/blob/v1.9.11/docs/IMPLEMENTATION.md)。
 
 ## 1. 运行边界
 
@@ -29,14 +29,23 @@ Application Extension Service；部分 HyperOS 版本会因此连带强停其他
 3. `DragShareController` 管理预览、菜单和落点。移动离开菜单可以收起菜单，预览保持跟手。仅有真实 UP 且仍命中先前高亮的目标时才执行操作。
 4. 文字可直接使用，图像经 `ImageStagingClient` 暂存为受限 URI。外部分享通过 `ShareLauncher` 构造显式 Intent。内部工具、暂存区和“更多”按用户的落点单独处理。
 
-Android 14 起，服务的 [onMotionEvent](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onMotionEvent(android.view.MotionEvent)) 会占用监听来源的输入事件。[TouchInteractionController](https://developer.android.com/reference/android/accessibilityservice/TouchInteractionController) 将触摸交给应用后停止跟踪本次交互。为保留原应用的正常触摸和持续跟手，当前实现仍要求 HyperDragShare 获得 Root。LSPosed 只影响传送门浮卡去重。
+Android 14 起，服务的 [onMotionEvent](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#onMotionEvent(android.view.MotionEvent)) 会占用监听来源的输入事件。[TouchInteractionController](https://developer.android.com/reference/android/accessibilityservice/TouchInteractionController) 将触摸交给应用后停止跟踪本次交互。为保留原应用的正常触摸和持续跟手，当前实现仍要求 HyperDragShare 获得 Root。LSPosed 可用于传送门浮卡去重和识别图片接收。
 
-## 3. 传送门浮卡去重
+## 3. 传送门图片与浮卡去重
 
-- `PortalHooks` 仅在传送门安装三个 API 102 拦截器。在 `Instrumentation.callApplicationOnCreate` 后取得 Application，以 `TextContentExtensionService.onCreate` 补充晚加载路径。异步上报模块版本和进程号。主进程观察设置通知，不保留服务实例。新增逻辑不注册触摸监听、不探测传送门 Root、不处理传送门的取消信号。
+- `PortalHooks` 仅在传送门安装 API 102 拦截器。在 `Instrumentation.callApplicationOnCreate` 后取得 Application，以 `TextContentExtensionService.onCreate` 补充晚加载路径。异步上报模块版本和进程号。主进程观察设置通知，不保留服务实例。新增逻辑不注册触摸监听、不探测传送门 Root、不处理传送门的取消信号。
 - `BaseFloatView.addToWindow` 前经受限 Provider 调用 `is_drag_content_claimed`，只有返回 true 才跳过本次浮卡。查询失败、没有接管时均继续原调用。已显示的卡片、应用自己的菜单和系统选区不在处理范围内。
 - `PortalCardGuard` 在模块进程只保存来源对象标记、手势号与接管时间。取得内容后登记，出窗时可续期。按下新一轮、取消、释放、服务退出或超时使旧标记失效。每次登记有效期上限 6 秒，暂停期间始终放行。查询不包含图文和触点。
 - 只有框架已确认作用域包含传送门时才提供手动重启入口。普通激活检查不启动或停止传送门。更新后若宿主仍加载旧代码，可以手动重启一次。
+
+### 本次按压的识别图片
+
+[传送门 4.2.1（40021）](https://xmfirmwareupdater.com/apps/com.miui.contentextension/40021/) 的 `onStartPick` 优先处理 `text_pick`，再处理 `image_pick`。图片分支可读取 `image_pick_mode.viewBitmap`，或通过 `IconManager.loadImageSync` 载入 `imgUrl`。对照[应用扩展服务 4.1.7](https://mobileosupdates.com/apps/com.miui.contentcatcher/320260414)，位图可能来自图片控件的 Drawable 或控件绘制结果，普通文本分支只交付 `viewContent`。该样本与设备记录的 4.1.9 相邻，实际返回内容依赖版本和来源页面。
+
+1. 模块锁定有效图片或独立图片文件名后才登记本次请求。传送门 `initPresentationType` 返回 true 后，适配器只读取本次参数。同步加载需发生在同线程同一次 `onPickImage` 内，且地址与本次参数一致。优先用已加载的图片，其次用同一次返回的 `viewBitmap`。不读取静态 `sBitmap`，不自行下载，不从文件名推断文件路径。
+2. `ShareImageProvider` 对每次调用检查 UID。传送门先空参查询有无待匹配的请求。通过后才核对来源包、回调时间、起始触点和矩形四边，允许 10 dp 偏差。手势开始时确定截止时间，交付前复核页面序号、暂停状态和应用规则。通过匹配后凭一次性标识交付共享内存位图。图片长宽均须至少 128 像素，分配上限 32 MiB。该条件能过滤小图标，无法保证收到原始附件。
+3. 菜单出现前封存结果。有效图片只替换用于识别的局部画面，文本、预览、复制、分享和保存仍使用原内容。高亮识别入口并真实松手后才编码这张图。预览截图编码回调不能消耗识别请求。取消、重新按下或服务停止时回收未交付图片。无匹配结果时沿用原有局部取图和显式选图入口。
+4. Debug 只记录匹配图片、匹配到纯文件名或未匹配等固定阶段。纯文件名诊断仅在 Debug 开启时读取。不记录文字、网址、图片、包名、坐标或一次性标识。
 
 ## 4. 长按、跟手与取消
 
@@ -311,7 +320,7 @@ TopAppBar 统一消费 system bars、display cutout 与底部导航栏 insets，
 
 ### 7.2 设置与传送门
 
-设置保存在模块 UID 的 SharedPreferences，跨进程只经受限 Provider 传递。兼容的设置 Bundle 也固定为无障碍来源。旧进程若还加载着旧代码，更新后可手动重启传送门。新 Hook 仅报告版本和进程号并在添加浮卡时检查接管状态。
+设置保存在模块 UID 的 SharedPreferences，跨进程只经受限 Provider 传递。兼容的设置 Bundle 也固定为无障碍来源。旧进程若还加载着旧代码，更新后可手动重启传送门。激活握手、浮卡接管和可选的识别图片接收分别使用独立调用。
 
 `XposedServiceStatus` 独立观察框架服务，在后台读取作用域。框架不回应、版本不支持或作用域不包含传送门时，不展示重启入口。手动重启在模块进程执行，避免重复点击，完成后提示结果，不修改暂停时间。旧版传送门的注入诊断与取词实现可以在历史版本查看，主界面不再使用该分支。
 
@@ -414,7 +423,7 @@ TopAppBar 统一消费 system bars、display cutout 与底部导航栏 insets，
 - 在 Debug 下未找到目标时，按本次窗口读取和遍历结果区分窗口读取失败、遍历达到上限、触点无可见节点和有节点但无分享区域。不为日志再遍历一次窗口树。
 - 仅有图片文件名的自绘卡片需满足局部尺寸和宽高比要求。短边至少 72 dp，长边至多为短边的 3 倍，区域小于屏幕面积的 80%。当叶节点只提供文件名或明确的查看图片提示时，可以由同包、同窗口层、同边界且没有文字的直接父容器提供点击依据。图内重复的同名大标签不替换图片。可操作文字、链接、不同标题和独立文件名行保留原先的优先级。
 - 仅对具备文字行形状的弱图像候选尝试本地识字。原有范围内，高度至少 72 dp 且宽度没有超过高度 3 倍的横图保留图片菜单。先检查输入、图文开关、应用规则、黑名单和识别项的可见性。待确认图片只保留在内存，不使用 Root 再次取图。二维码解码仍在主动选择识图扫码后运行。
-- `FilenameScan` 只处理被当成纯文字的图片文件名。保留文字并独立判断局部取图条件。仅在遍历完整、图片和文字都允许、没有命中屏蔽规则、独立叶节点的区域完整可见且无保护控件或播放器重叠时尝试一次。图块最短边 72 dp，长短边之比不超过 3，面积小于屏幕的 80%。原页面变化、超过取样期限或已开始拖动后到达的画面直接丢弃。复制、分词和普通分享仍只使用文字。
+- `FilenameScan` 保管识别专用的位图，文件名被当成纯文字时另行判断取图范围。保留文字并独立判断局部取图条件。仅在遍历完整、图片和文字都允许、没有命中屏蔽规则、独立叶节点的区域完整可见且无保护控件或播放器重叠时尝试一次。图块最短边 72 dp，长短边之比不超过 3，面积小于屏幕的 80%。原页面变化、超过取样期限或已开始拖动后到达的画面直接丢弃。复制、分词和普通分享仍只使用文字。
 - 同名同边界的父子节点在文字去重时可能保留父节点。仅当其唯一直接子节点是同包、同窗口层、同名、同边界且可见的叶节点，才复用原范围。保护控件、视频、其他叶节点和树不完整仍阻止取图。
 - Debug 记录菜单使用页面文字、自动取字或图片区域。若文件名无法取得画面，补充一项固定原因，包括读取不完整、形状、重叠、控件、超时、场景变化和系统取图错误。不记录文件名、页面说明或识别内容。
 
@@ -432,7 +441,7 @@ TopAppBar 统一消费 system bars、display cutout 与底部导航栏 insets，
 
 ### 7.8 设置兼容与版本迁移
 
-1.9.10 首次采用独立正式包名和证书，与旧测试包并存。设置、授权与暂存区无法跨包继承。1.9.17 可覆盖正式版 1.9.10 至 1.9.16。统一使用无障碍长按，默认 2 秒。旧规则中的 `EDGE` 和 `DRAG` 恢复跟随全局，保留禁用、图文限制、黑名单、固定项、隐藏项、顺序、别名、暂停和暂存数据。曾只依赖传送门的用户须手动开启无障碍。
+1.9.10 首次采用独立正式包名和证书，与旧测试包并存。设置、授权与暂存区无法跨包继承。1.9.18 可覆盖正式版 1.9.10 至 1.9.17。统一使用无障碍长按，默认 2 秒。旧规则中的 `EDGE` 和 `DRAG` 恢复跟随全局，保留禁用、图文限制、黑名单、固定项、隐藏项、顺序、别名、暂停和暂存数据。曾只依赖传送门的用户须手动开启无障碍。
 
 沿用旧版隐藏项迁移逻辑。原 `text_copy_enabled`、
 `image_copy_enabled` 和共享的 `builtin:copy` 隐藏状态迁移为 `builtin:copy_text` 与
@@ -701,11 +710,12 @@ $apk.Dispose()
 负责把 `java_init.list` 的内容同步成混淆后的名字，因此发布前要跑一次 release 并确认该文件里写的是
 混淆后的入口类（当前为一个短名），而不是空文件或被删掉。
 
-默认测试合计 400 项，其中 49 项为普通 JVM 用例，351 项由 Robolectric 在 API 35 下运行。额外验证时使用相同的应用源码，在独立目录将 Android 用例改到 API 33、34 各运行一次。两组结果均检查失败、错误和跳过数量。`ScanSheetTest` 调用 `verifyHoldLogPreferences` 在 320 dp 宽、1.5 倍字号的合成窗口中验证展开、导出回调、清空和收起，`HoldLogTest` 另验文件写入和清空后的回调隔离。API 33 和 34 的 Robolectric 原生渲染器不接受 Miuix 卡片的 `layout(color)`，这两个环境在列布局中测试排查控件，API 35 包含卡片背景。模拟框架无法替代 HyperOS 真机、实际 Root 设备或已注入的传送门。
+默认测试合计 414 项，其中 49 项为普通 JVM 用例，365 项由 Robolectric 在 API 35 下运行。额外验证时使用相同的应用源码，在独立目录将 Android 用例改到 API 33、34 各运行一次。两组结果均检查失败、错误和跳过数量。`ScanSheetTest` 调用 `verifyHoldLogPreferences` 在 320 dp 宽、1.5 倍字号的合成窗口中验证展开、导出回调、清空和收起，`HoldLogTest` 另验文件写入和清空后的回调隔离。API 33 和 34 的 Robolectric 原生渲染器不接受 Miuix 卡片的 `layout(color)`，这两个环境在列布局中测试排查控件，API 35 包含卡片背景。模拟框架无法替代 HyperOS 真机、实际 Root 设备或已注入的传送门。
 
 | 重点 | 测试入口 |
 | --- | --- |
 | 唯一手势、预取时序与升级设置 | `DragModeTest`、`HoldDragTest`、`LongPressGestureDetectorTest`、`HoldDragSettingsTest` |
+| 传送门识别图片、请求校验和编码时序 | `PortalImageBridgeTest`、`PortalTransferTest`、`PendingImageDropTest` |
 | 图片文件名、原生菜单、跟手与真实松手 | `HoldMediaRegionTest`、`HoldDragServiceTest`、`DragPreviewSessionTest`、`EdgeGestureTest` |
 | 系统开关、解绑、磁贴和输入清理 | `AccessibilityHealthTest`、`DragShareTileServiceTest`、`ActivationChecksTest`、`EvdevTouchParserTest` |
 | 重复浮卡和手动重启 | `PortalHostFloatWindowSuppressionTest`、`PortalRestartTest` |
@@ -732,7 +742,7 @@ $apk.Dispose()
 - 当前按第一个有效 MT slot 跟踪，不保证复杂多指切换体验。
 - 内置保存、外部分享和图片剪贴板都使用原尺寸 PNG；跨 UID 缓存的单文件上限为 `32 MiB`，
   超限时会失败，不会静默改成 JPEG 或降采样。
-- 可选的传送门去重适配 4.2.1，要求 libxposed API 102 和匹配的作用域。宿主私有接口变化、浮卡已出现或本次未取得内容时，原浮卡可能显示。
+- 可选的传送门取图和去重适配 4.2.1，要求 libxposed API 102 和匹配的作用域。宿主私有接口变化、浮卡已出现或本次未取得内容时，原浮卡可能显示。
 - Provider 的能力 URI 优先兼容分享中继；完整 URI 在缓存清理前应被视为可读取凭证。
 - 少数设备上接收方会把私有能力 URI 报成“资源不存在”，原因未查明；这些用户需要把“图片存放位置”
   改成公共目录。开启后，真正把图片交给别的应用（分享或复制到剪贴板）时会在共享媒体集合

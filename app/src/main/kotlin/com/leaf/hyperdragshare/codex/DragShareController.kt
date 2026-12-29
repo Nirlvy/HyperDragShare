@@ -692,7 +692,10 @@ internal class DragShareController(
                 object : ImageStagingClient.Callback {
                     private fun awaitingResult() =
                         !destroyed && session === stagedSession && !stagedSession.cancelled &&
-                            !stagedSession.stagingFailed && stagedSession.stagedUri == null
+                            !stagedSession.stagingFailed && stagedSession.stagedUri == null &&
+                            // The scanner has its own encoder after a portal-image drop.
+                            !(stagedSession.payload.fileScan != null &&
+                                stagedSession.pendingTarget?.key() == DropTools.RECOGNIZE)
 
                     override fun onStaged(staged: Uri?) {
                         if (staged == null) return onFailure(null)
@@ -742,7 +745,7 @@ internal class DragShareController(
             val actions = if (image) emptyList() else QuickMenu.textActions(context, settings, payload?.text)
             val tools = DropTools.visible(context, settings, image).toMutableList()
             val scan = payload?.fileScan
-            if (scan != null && FilenameScan.enabled(settings, payload.sourcePackage)) {
+            if (!image && scan != null && FilenameScan.enabled(settings, payload.sourcePackage)) {
                 tools.add(DropTools.fileScan(context, settings, pick = !scan.hasCrop()))
             }
             QuickMenu.arrange(context, ordered + tools,
@@ -1940,11 +1943,11 @@ internal class DragShareController(
         val latest = DragShareSettings.readLocal(context)
         val pkg = owner.payload.sourcePackage
         return !destroyed && session === owner && !owner.cancelled &&
-            FilenameScan.enabled(latest, pkg) && !AccessibilityBlacklist.isBlocked(context, latest, pkg) &&
+            FilenameScan.enabled(latest, pkg, owner.payload.isImage()) && !AccessibilityBlacklist.isBlocked(context, latest, pkg) &&
             owner.canDrop?.invoke() != false
     }
 
-    // Only this explicit drop can stage the optional crop. It is never attached to text shares.
+    // Only this explicit drop can stage scanner-only pixels. Other targets keep the preview content.
     private fun startFilenameScan(owner: Session, scan: FilenameScan, target: ShareTarget) {
         if (!mayScanFile(owner)) {
             owner.cancelled = true

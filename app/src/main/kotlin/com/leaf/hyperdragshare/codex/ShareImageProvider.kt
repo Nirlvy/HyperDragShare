@@ -48,6 +48,25 @@ class ShareImageProvider : ContentProvider() {
                 Binder.restoreCallingIdentity(identity)
             }
         }
+        if (method == PortalImageBridge.PROBE) {
+            enforcePortalCaller()
+            val settings = DragShareSettings.readLocal(contextOrThrow())
+            return if (PortalImageBridge.waiting(settings)) Bundle().apply {
+                putBoolean("waiting", true)
+                putBoolean("debug", settings.debugEnabled)
+            } else Bundle.EMPTY
+        }
+        if (method == PortalImageBridge.REQUEST || method == PortalImageBridge.OFFER) {
+            enforcePortalCaller()
+            val settings = DragShareSettings.readLocal(contextOrThrow())
+            if (method == PortalImageBridge.REQUEST) {
+                val token = PortalImageBridge.request(settings, extras ?: return Bundle.EMPTY)
+                return Bundle().apply { putString(PortalImageBridge.TOKEN, token) }
+            }
+            val bitmap = extras?.getParcelable(PortalImageBridge.BITMAP, android.graphics.Bitmap::class.java)
+            if (!PortalImageBridge.offer(settings, arg, bitmap)) bitmap?.recycle()
+            return Bundle.EMPTY
+        }
         if (PortalCardGuard.METHOD == method) {
             enforcePortalCaller()
             val active = PortalCardGuard.active(DragShareSettings.readLocal(contextOrThrow()))

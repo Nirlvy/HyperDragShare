@@ -10,7 +10,7 @@ import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.Hooker
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** The host only reports its version and yields a duplicate card for an already claimed hold. */
+/** The portal may supplement the scanner. It never starts or ends a drag. */
 internal object PortalHooks {
     private const val TAG = "DragShare/Taplus"
     private const val SERVICE_CLASS =
@@ -39,11 +39,60 @@ internal object PortalHooks {
             })
         } catch (error: Throwable) {
             DragShareLog.w(TAG, "unable to install duplicate card hook", error)
-            return
+        }
+
+        // Both onPickText and onPickImage call this gate after Taplus's own policy checks.
+        // Read the invocation argument only on success. Never consult the last static bitmap.
+        try {
+            val accepted = PortalReflect.requireMethod(
+                PortalReflect.requireClass(SERVICE_CLASS, classLoader), "initPresentationType",
+                PortalReflect.requireClass("miui.contentcatcher.sdk.ClientCatcherResult", classLoader),
+            )
+            module.hook(accepted).intercept(Hooker { chain ->
+                val observed = android.os.SystemClock.uptimeMillis()
+                val result = chain.proceed()
+                if (result == true) {
+                    try {
+                        val app = portalApplication
+                        val pick = chain.args.firstOrNull()
+                        if (app != null && pick != null) PortalContentCaptureSource.accepted(app, pick, observed)
+                    } catch (_: Throwable) {
+                        // A changed ROM format must never interfere with the host's own decision.
+                    }
+                }
+                result
+            })
+        } catch (error: Throwable) {
+            DragShareLog.w(TAG, "portal image callback unavailable", error)
+        }
+
+        try {
+            val onImage = PortalReflect.requireMethod(
+                PortalReflect.requireClass(SERVICE_CLASS, classLoader), "onPickImage",
+                PortalReflect.requireClass("miui.contentcatcher.sdk.ClientCatcherResult", classLoader),
+            )
+            val load = PortalReflect.requireMethod(
+                PortalReflect.requireClass("com.miui.contentextension.utils.IconManager", classLoader),
+                "loadImageSync", Context::class.java, String::class.java,
+            )
+            module.hook(onImage).intercept(Hooker { chain ->
+                val pick = chain.args.firstOrNull()
+                if (pick == null) chain.proceed()
+                else PortalContentCaptureSource.duringImage(
+                    portalApplication, pick, android.os.SystemClock.uptimeMillis(),
+                ) { chain.proceed() }
+            })
+            module.hook(load).intercept(Hooker { chain ->
+                val result = chain.proceed()
+                PortalContentCaptureSource.loaded(chain.args.getOrNull(1) as? String, result as? android.graphics.Bitmap)
+                result
+            })
+        } catch (error: Throwable) {
+            DragShareLog.w(TAG, "portal web image callback unavailable", error)
         }
 
         // The activity process need not create the text service. A late injection can instead
-        // attach when the service starts. Neither path hooks recognition, input or cancellation.
+        // attach when the service starts.
         try {
             val create = PortalReflect.requireMethod(
                 PortalReflect.requireClass("android.app.Instrumentation", classLoader),

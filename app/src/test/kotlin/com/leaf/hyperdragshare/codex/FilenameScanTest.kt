@@ -62,6 +62,22 @@ class FilenameScanTest {
     }
 
     @Test
+    fun onlyAnIndependentNarrowRowCanRequestAPortalImage() {
+        val row = Rect(20, 80, 340, 122)
+        assertTrue(option(row)!!.allowPortal)
+        assertFalse(option(row, complete = false)!!.allowPortal)
+        assertFalse(option(Rect(0, 0, 360, 720))!!.allowPortal)
+        assertFalse(option(Rect(-1, 80, 340, 122))!!.allowPortal)
+        for (node in listOf(
+            AccessibilityNodeSnapshot(row, "sample.app", password = true),
+            AccessibilityNodeSnapshot(row, "sample.app", editable = true),
+            AccessibilityNodeSnapshot(row, "another.app"),
+            AccessibilityNodeSnapshot(row, "sample.app", "android.widget.VideoView"),
+            AccessibilityNodeSnapshot(row, "sample.app", text = "another.png"),
+        )) assertFalse(option(row, other = node)!!.allowPortal)
+    }
+
+    @Test
     fun identicalFilenameOnAParentAndItsOnlyLeafKeepsTheOriginalTile() {
         fun label(
             index: Int, depth: Int, leaf: Boolean, name: String = "sample.png",

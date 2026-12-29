@@ -2,9 +2,11 @@ package com.leaf.hyperdragshare.codex
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -815,12 +817,38 @@ class HoldDragServiceTest {
     private fun openFileMenu(): List<ShareTarget> {
         window.label = "读书会-扫码测试.png"
         press()
+        return dragToMenu()
+    }
+
+    private fun dragToMenu(): List<ShareTarget> {
         main.idleFor(1750, TimeUnit.MILLISECONDS)
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, service.resources.displayMetrics.heightPixels - 38f, 3200L)
         main.idleFor(300, TimeUnit.MILLISECONDS)
         val items = ReflectionHelpers.getField<List<android.view.View>>(controller, "menuItems")
         return items.map { it.tag as ShareTarget }
     }
+
+    private fun pressFilenameRow() {
+        window.frameBounds = Rect(30, 178, 250, 220)
+        window.label = "读书会-扫码测试.png"
+        press()
+    }
+
+    private fun portalRequest(image: Boolean = true) =
+        PortalImageBridge.request(DragShareSettings.readLocal(service), Bundle().apply {
+            putString("source", "sample.app")
+            putLong("observed", SystemClock.uptimeMillis())
+            putParcelable("point", PointF(100f, 200f))
+            putParcelable("bounds", Rect(window.frameBounds))
+            putBoolean("image", image)
+        })
+
+    private fun portalBitmap() = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+
+    private fun portalOffer(token: String, bitmap: Bitmap) =
+        PortalImageBridge.offer(DragShareSettings.readLocal(service), token, bitmap).also { accepted ->
+            if (!accepted) bitmap.recycle()
+        }
 
     private fun assertFileFallback(issue: HoldLog.Step, failure: HoldDiagnostics.Outcome? = null) {
         val entries = HoldLog.entries.value.filter { it.step.name.startsWith("FILE_") }
@@ -853,6 +881,106 @@ class HoldDragServiceTest {
         assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
         assertEquals(0, screenshots.count)
         assertFileFallback(HoldLog.Step.FILE_SHAPE)
+    }
+
+    @Test
+    fun aPortalImageLetsANarrowFilenameScanDirectlyAndKeepsItsTextTools() {
+        pressFilenameRow()
+        val filename = window.label
+        val token = requireNotNull(portalRequest())
+        val image = portalBitmap()
+        assertTrue(portalOffer(token, image))
+        assertFalse(controller.hasGesture())
+        openMenu("sample.app")
+        val menu = dragToMenu()
+        assertEquals(1, menu.count { it.key() == DropTools.RECOGNIZE })
+        assertFalse(menu.any { it.key() == DropTools.PICK_SCAN })
+        assertTrue(menu.any { it.isTextSegmentation() })
+        assertEquals(0, screenshots.count)
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        val payload = ReflectionHelpers.getField<CapturedContent>(session, "payload")
+        assertEquals(filename, payload.text)
+        assertNull(payload.bitmap)
+        assertTrue(payload.fileScan!!.hasCrop())
+        val report = HoldLog.report(service)
+        assertFalse(report.contains(filename))
+        assertFalse(report.contains(token))
+        source.cancel()
+        main.idle()
+        assertTrue(image.isRecycled)
+    }
+
+    @Test
+    fun aPortalImageForAnOrdinaryPictureOnlySuppliesTheScanner() {
+        window.label = ""
+        press("android.widget.ImageView")
+        val image = portalBitmap()
+        assertTrue(portalOffer(requireNotNull(portalRequest()), image))
+        val menu = dragToMenu()
+        assertEquals(1, menu.count { it.key() == DropTools.RECOGNIZE })
+        assertFalse(menu.any { it.key() == DropTools.PICK_SCAN || it.isTextSegmentation() })
+        assertEquals(1, screenshots.count)
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        val payload = ReflectionHelpers.getField<CapturedContent>(session, "payload")
+        assertSame(screenshots.frame, payload.bitmap)
+        val scan = requireNotNull(payload.fileScan)
+        assertTrue(scan.hasCrop())
+        assertFalse(image.isRecycled)
+        source.onPointerEvent(MotionEvent.ACTION_CANCEL, 112f, 200f, 3300L)
+        main.idle()
+        assertTrue(image.isRecycled)
+        assertFalse(scan.hasCrop())
+    }
+
+    @Test
+    fun releasingAndPressingTheSameRowAgainCannotReuseAPortalRequest() {
+        pressFilenameRow()
+        val old = requireNotNull(portalRequest())
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 300L)
+        main.idle()
+        assertNull(portalRequest())
+        window.reads = 0
+        pressFilenameRow()
+        val current = requireNotNull(portalRequest())
+        assertNotEquals(old, current)
+        assertFalse(portalOffer(old, portalBitmap()))
+        val image = portalBitmap()
+        assertTrue(portalOffer(current, image))
+        source.onPointerEvent(MotionEvent.ACTION_CANCEL, 100f, 200f, 600L)
+        main.idle()
+        assertTrue(image.isRecycled)
+        assertFalse(controller.hasGesture())
+    }
+
+    @Test
+    fun scrollingBetweenPortalRequestAndDeliveryKeepsOnlyTheFilename() {
+        pressFilenameRow()
+        val token = requireNotNull(portalRequest())
+        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SCROLLED).apply {
+            packageName = "sample.app"
+        })
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertNull(portalRequest())
+        val menu = dragToMenu()
+        assertTrue(menu.any { it.key() == DropTools.PICK_SCAN })
+        assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun textReportsAndAnImageArrivingAfterTheMenuCannotReplaceThePicker() {
+        pressFilenameRow()
+        assertNull(portalRequest(image = false))
+        val token = requireNotNull(portalRequest())
+        val menu = dragToMenu()
+        assertTrue(menu.any { it.key() == DropTools.PICK_SCAN })
+        assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
+        assertFalse(portalOffer(token, portalBitmap()))
+        assertNull(portalRequest())
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        val payload = ReflectionHelpers.getField<CapturedContent>(session, "payload")
+        assertFalse(payload.fileScan!!.hasCrop())
+        assertEquals(window.label, payload.text)
     }
 
     @Test
@@ -997,12 +1125,7 @@ class HoldDragServiceTest {
     }
 
     private fun checkImageTools() {
-        main.idleFor(1750, TimeUnit.MILLISECONDS)
-        val edge = service.resources.displayMetrics.heightPixels - 38f
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, edge, 3200L)
-        main.idleFor(300, TimeUnit.MILLISECONDS)
-        val items = ReflectionHelpers.getField<List<android.view.View>>(controller, "menuItems")
-        val targets = items.map { it.tag as ShareTarget }
+        val targets = dragToMenu()
         assertTrue(targets.any { it.key() == DropTools.RECOGNIZE })
         assertFalse(targets.any { it.isTextSegmentation() })
         assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.REGION_IMAGE })

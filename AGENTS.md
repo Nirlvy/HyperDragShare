@@ -11,14 +11,14 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.17`，`versionCode 102`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.18`，`versionCode 103`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
   `app/src/main/resources/META-INF/xposed/`（`java_init.list`、`module.prop`、`scope.list`）。
   只支持 API 102 的 `Chain` 拦截器模型，不保留 API 82 入口，也不做 101 兼容：只实现 101 的
   框架不会加载本模块，此时无障碍内容获取模式仍可独立工作。
-- 激活仅依赖本应用的 Root 权限、系统无障碍开关、服务连接和完整输入。LSPosed 用于可选的浮卡去重。
+- 激活仅依赖本应用的 Root 权限、系统无障碍开关、服务连接和完整输入。LSPosed 用于可选的浮卡去重和本次长按的识别图片接收。
 - 同一手势跟随由模块进程的 Root evdev 驱动。新版传送门 Hook 不监听触摸，也不为传送门请求 Root。
 - 当前设备记录：`Xiaomi_Touch_Input_0`、`/dev/input/event7`、原始范围
   `121999 x 265599`、屏幕 `1220 x 2656`。代码必须继续动态探测，不能硬编码这些值。
@@ -92,7 +92,7 @@
     “LSPosed 注入”在框架回应时只听框架，不要再 OR 上存量上报：上报比产生它的进程活得久，
     会把已退出的传送门说成已注入。作用域明确不含传送门时该行优先判为未注入（见
     `portalInjectionState()`），并且不再尝试冷启动传送门：移出作用域后旧进程仍带着模块，
-    框架照样会报出版本号，但那台宿主不会再加载模块。当前传送门只上报版本和进程号，
+    框架照样会报出版本号，但那台宿主不会再加载模块。激活握手只上报版本和进程号，
     传送门里的设置观察者必须活得比文本服务久。不要在传送门进程探测 Root 或启动输入源。
 13. 图文识别统一由 `DragShareAccessibilityService` 在模块进程中
     工作，仍依赖 Root evdev，并且绝不能扩大 LSPosed 作用域或静默启用无障碍服务。公共运行时
@@ -150,9 +150,14 @@
     丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
     回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
 
-22. 无障碍手势取得有效内容后，已注入的传送门才可跳过本次重复浮卡。只查询当前是否已接管的布尔值。
+22. 无障碍手势取得有效内容后，已注入的传送门才可跳过本次重复浮卡。浮卡接口只查询当前是否已接管的布尔值。
     暂停、退出、换指或超时须恢复。不得关闭其他应用菜单或强行撤走已显示的卡片。
     回归见 `PortalHostFloatWindowSuppressionTest` 和 `HoldDragServiceTest`。
+
+23. 传送门仅为已锁定的图片和独立图片文件名补充识别用图。须匹配本次回调、来源包、按压时间、触点与边界，
+    通过受限 Provider 确认请求和一次性标识。不可复用全局位图、发起联网请求、遍历文件或扩大作用域。
+    识别专用图片不进入普通分享和保存。高亮识别目标并真实松手前不得暂存这张图。检查
+    `PortalImageBridgeTest`、`PortalTransferTest`、`PendingImageDropTest`。
 
 ## 代码地图
 
@@ -163,7 +168,7 @@
 
 - `DragShareModule.kt`：libxposed API 102 入口，限制注入包名并保证每个进程只安装一次 Hook。
 - `PortalPackage.kt`：唯一的 `PORTAL_PACKAGE` 常量，模块进程与 Hook 侧共用。
-- `PortalHooks.kt` 在 `Instrumentation.callApplicationOnCreate` 后异步上报版本和进程号，以服务创建作为补充入口。仅检查 `BaseFloatView.addToWindow` 是否对应已接管的重复浮卡。
+- `PortalHooks.kt` 在 `Instrumentation.callApplicationOnCreate` 后异步上报版本和进程号，以服务创建作为补充入口。在 `BaseFloatView.addToWindow` 检查重复浮卡，观察当前图片回调。
 - `PortalReflect.kt`：替代 `XposedHelpers` 的最小反射层，沿父类查找字段/方法并按实参形状缓存。
 - `XposedServiceStatus.kt`：唯一持有 libxposed service binder 的类，提供框架标识、模块作用域和
   `getRunningTargets()` 注入结论。
@@ -184,7 +189,7 @@
 - `ModuleActivation.kt`：Root 探测、当前版本传送门注入握手、`pidof` 传送门存活判断和首页激活状态来源。
 - `ActivationMonitor.kt` 维护进程级激活检测。`AccessibilityRuntimeStatus.kt` 读取系统开关并报告连接和输入状态。`LastAppExit.kt` 只在 Debug 开启时读取本进程退出时间与原因。
 - `DragAndDrop.kt`：参考 XiaomiHelper 的 LazyColumn 实时换位、边缘自动滚动和回弹状态。
-- `PortalContentCaptureSource.kt` 仅保留旧适配记录，当前版本不从传送门读取图文。
+- `PortalContentCaptureSource.kt` 读取本次获准回调的图片，`PortalImageBridge.kt` 在模块进程核对本次长按并接收图片。
 - `DragShareAccessibilityService.kt`、`AccessibilityContentCaptureSource.kt`：无障碍生命周期、长按协调和来源隔离。
 - `LongPressGestureDetector.kt`、`AccessibilityNodeClassifier.kt`、`AccessibilityCandidateSelector.kt`：可单测的长按、节点分类和命中优先级。
 - `AccessibilityScreenshotter.kt` 和 `ScreenshotRectMapper.kt` 只截取目标区域。长按路径不调用 `RootScreenshotter` 二次取图。
@@ -213,7 +218,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 400 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 414 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

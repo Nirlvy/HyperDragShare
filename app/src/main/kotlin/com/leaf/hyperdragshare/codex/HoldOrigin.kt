@@ -6,8 +6,9 @@ package com.leaf.hyperdragshare.codex
  */
 internal class HoldOrigin(
     val id: Long,
-    private val downAt: Long,
+    val downAt: Long,
     private val sceneAtDown: Long,
+    val duration: Long = HoldDuration.DEFAULT_MS,
 ) {
     @Volatile private var source: String? = null
     @Volatile private var sourceWindow = -1
