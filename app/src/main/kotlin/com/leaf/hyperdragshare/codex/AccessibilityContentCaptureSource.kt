@@ -330,7 +330,7 @@ internal class AccessibilityContentCaptureSource(
                 val value = runCatching { LocalScanner.recognize(bitmap) }.getOrNull()
                 val text = CapturedContent.text(value, content.sourcePackage, content.sourceBounds)
                 if (text != null) content.recycleIfOwned()
-                mainHandler.post { showCapturedContent(id, text ?: content, x, y) }
+                mainHandler.post { showCapturedContent(id, text ?: content, x, y, fromOcr = text != null) }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             PortalCardGuard.release(cardOwner, id)
@@ -344,6 +344,7 @@ internal class AccessibilityContentCaptureSource(
         content: CapturedContent?,
         stableX: Float,
         stableY: Float,
+        fromOcr: Boolean = false,
     ) {
         val settings = DragShareSettings.readLocal(service)
         if (content == null || !service.isAccessibilityCaptureEnabled() ||
@@ -358,8 +359,14 @@ internal class AccessibilityContentCaptureSource(
             content?.recycleIfOwned()
             return
         }
+        val trace = diagnostic?.traceFor(gestureId)
+        trace?.note(when {
+            content.isImage() -> HoldLog.Step.REGION_IMAGE
+            fromOcr -> HoldLog.Step.OCR_TEXT
+            else -> HoldLog.Step.NODE_TEXT
+        })
         // UP may arrive on the input thread while the main thread is preparing the menu.
-        controller.show(content, stableX, stableY, settings, trace = diagnostic?.traceFor(gestureId)) {
+        controller.show(content, stableX, stableY, settings, trace = trace) {
             gestureDetector.isDragging(gestureId)
         }
         // Account for movement during classification without moving the original anchor.

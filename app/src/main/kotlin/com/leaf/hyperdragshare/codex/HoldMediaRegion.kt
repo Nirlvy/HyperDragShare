@@ -7,6 +7,7 @@ internal object HoldMediaRegion {
     private val imageLabel = Regex("^(?:image|photo|picture|图片|图像|照片)$LABEL_END", RegexOption.IGNORE_CASE)
     private val videoLabel = Regex("""^(?:(?:embedded\s+)?video|视频)$LABEL_END""", RegexOption.IGNORE_CASE)
     private val playerLabel = Regex("""^(?:video\s+player|视频播放器)$LABEL_END""", RegexOption.IGNORE_CASE)
+    private val playerContainer = Regex("""(?:^|_)(?:video_player|player_(?:view|container|surface_container))$""")
     private val playerIds = setOf(
         "videoview", "videosurface", "videosurfaceview", "videotexture", "videotextureview",
         "videoplayer", "videoplayerview", "videoplayercontainer", "videoplayerlayout", "videoplayersurface",
@@ -16,6 +17,10 @@ internal object HoldMediaRegion {
     // Some custom and Compose image tiles expose a filename as their only accessible label.
     private val imageFile = Regex(
         """[^\p{Cc}\\/:*?"<>|]{1,240}\.(?:png|jpe?g|webp|gif|heic|heif|avif|bmp)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val chatImageLabel = Regex(
+        """(?:\[图片\]|图片消息|打开图片|查看图片|查看大图|open image|view image|image attachment)""",
         RegexOption.IGNORE_CASE,
     )
     private val mediaId = Regex(
@@ -54,7 +59,7 @@ internal object HoldMediaRegion {
         val media = hits.mapNotNull { node ->
             val bounds = Rect(node.bounds)
             if (!bounds.intersect(screen)) return@mapNotNull null
-            val evidence = node.mediaEvidence(bounds, density, screenArea) ?: return@mapNotNull null
+            val evidence = node.mediaEvidence(bounds, density, screenArea, nodes) ?: return@mapNotNull null
             Region(node, bounds, evidence)
         }
         if (media.isEmpty()) {
@@ -89,7 +94,8 @@ internal object HoldMediaRegion {
         val foreground = hits.filter {
             val overCover = localMedia?.evidence == Evidence.COVER && it.bounds == localMedia.bounds
             (it.bounds.area() < mediaArea || overCover) && it !in mediaNodes &&
-                (it.leaf || it.isControl() || it.className.orEmpty().endsWith("TextView"))
+                (it.leaf || it.isControl() || it.className.orEmpty().endsWith("TextView")) &&
+                !it.repeatsImageName(localMedia, density)
         }
         val text = AccessibilityCandidateSelector.select(
             AccessibilityNodeClassifier(density, width, height).classify(foreground), x, y,
@@ -122,19 +128,48 @@ internal object HoldMediaRegion {
                 name.endsWith("VideoSurfaceView") || name.endsWith("VideoTextureView")
             ) return true
             if (node.isControl() || name.endsWith("TextView") || name.endsWith("ImageView") || name == "Image") continue
-            val id = node.viewId?.substringAfterLast('/')?.replace("_", "")?.lowercase()
-            if (id != null && id in playerIds) return true
+            val id = node.viewId?.substringAfterLast('/')?.lowercase()
+            if (id != null && id.replace("_", "") in playerIds) return true
             val label = node.contentDescription.orEmpty().trimStart()
             if (playerLabel.containsMatchIn(label)) return true
             // A player can expose a generic surface and put its video label on the parent.
             // Either clue on its own also occurs on still images and feed thumbnails.
             if (name.endsWith("SurfaceView") || name.endsWith("TextureView")) surface = true
-            if (videoLabel.containsMatchIn(label)) video = true
+            if (videoLabel.containsMatchIn(label) || (id != null && playerContainer.containsMatchIn(id))) video = true
         }
         return surface && video
     }
 
-    private fun AccessibilityNodeSnapshot.mediaEvidence(bounds: Rect, density: Float, screenArea: Long): Evidence? {
+    // Snapshot order is preorder. Only a directly enclosing, equally sized tile may
+    // supply the click action for an otherwise unlabelled filename leaf.
+    private fun AccessibilityNodeSnapshot.hasClickableOwner(nodes: List<AccessibilityNodeSnapshot>): Boolean {
+        if (depth == 0) return false
+        for (i in nodes.indexOf(this) - 1 downTo 0) {
+            val owner = nodes[i]
+            if (owner.depth >= depth) continue
+            return owner.depth == depth - 1 && owner.visible && !owner.leaf &&
+                owner.packageName == packageName && owner.windowLayer == windowLayer && owner.bounds == bounds &&
+                (owner.clickable || owner.longClickable) && !owner.password && !owner.isControl() &&
+                owner.text.isNullOrBlank() && owner.contentDescription.isNullOrBlank()
+        }
+        return false
+    }
+
+    // A filename can be exposed twice, on the image and on an inset label.
+    // Keep independent captions, actionable labels and narrow file rows selectable.
+    private fun AccessibilityNodeSnapshot.repeatsImageName(media: Region?, density: Float): Boolean {
+        if (media == null || !leaf || clickable || longClickable || isControl() || password ||
+            depth <= media.node.depth || packageName != media.node.packageName ||
+            !media.bounds.contains(bounds) || minOf(bounds.width(), bounds.height()) < Evidence.FILENAME.minSizeDp * density
+        ) return false
+        val name = text.orEmpty().trim().ifEmpty { contentDescription.orEmpty().trim() }
+        return imageFile.matches(name) && (contentDescription.isNullOrBlank() || contentDescription.trim() == name) &&
+            (media.node.contentDescription?.trim() == name || media.node.text?.trim() == name)
+    }
+
+    private fun AccessibilityNodeSnapshot.mediaEvidence(
+        bounds: Rect, density: Float, screenArea: Long, nodes: List<AccessibilityNodeSnapshot>,
+    ): Evidence? {
         if (password || isControl()) return null
         val name = className.orEmpty().substringAfterLast('.')
         if (name == "Image" || name.endsWith("ImageView") ||
@@ -165,8 +200,13 @@ internal object HoldMediaRegion {
             val label = contentDescription.orEmpty().trim()
             val value = text.orEmpty().trim()
             if ((value.isEmpty() || value == label) && imageFile.matches(label)) return Evidence.FILENAME
-            if (leaf && (clickable || longClickable) && label.isEmpty() && imageFile.matches(value)) {
-                return Evidence.FILENAME
+            if (leaf && (label.isEmpty() || chatImageLabel.matches(label))) {
+                val evidence = when {
+                    value.isEmpty() && label.isNotEmpty() -> Evidence.CHAT_IMAGE
+                    imageFile.matches(value) -> Evidence.FILENAME
+                    else -> null
+                }
+                if (evidence != null && (clickable || longClickable || hasClickableOwner(nodes))) return evidence
             }
         }
 
@@ -194,6 +234,7 @@ internal object HoldMediaRegion {
         ROLE(20f),
         LABEL_OR_ID(44f),
         COVER(44f),
+        CHAT_IMAGE(72f),
         FILENAME(72f),
         LONG_CLICKABLE_LEAF(80f),
     }

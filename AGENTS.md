@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.14`，`versionCode 99`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.15`，`versionCode 100`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -134,7 +134,8 @@
 
 20. 新装和升级只保留长按 2 秒。旧手势、来源及时间设置不能改变触发方式。按应用的 EDGE、DRAG 规则
     恢复为跟随全局，保留禁用与图文限制。识别图片文件名时保留正文、链接和独立文字的优先级。
-    只取边界明确的图像。命中明确播放器时不截取、不回退到 OCR，也不声明接管原应用手势。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
+    只取边界明确的图像。图片内重复的同名标签与普通文件名行分开测试，自动取字不能吞掉横图的扫码入口。
+    复测时检查实际图文菜单及匿名来源记录。命中明确播放器时不截取、不回退到 OCR，也不声明接管原应用手势。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
     和 `QuickDragTest`。暂存、扫码、自定义动作分别见 `ShelfStoreTest`、`LocalScannerTest`、
     `ScanWebLinkTest` 和 `CustomActionsTest`。
 
@@ -210,7 +211,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 353 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 361 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

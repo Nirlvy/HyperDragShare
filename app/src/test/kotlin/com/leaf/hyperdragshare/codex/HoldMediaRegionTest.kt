@@ -68,6 +68,19 @@ class HoldMediaRegionTest {
     }
 
     @Test
+    fun aRenderingSurfaceInAPrefixedPlayerContainerIsNotAStillPicture() {
+        val surface = node(mediaBounds, "android.view.TextureView")
+        val photo = node(mediaBounds, "android.widget.ImageView")
+        for (id in listOf("feed_player_container", "detail_video_player", "player_surface_container")) {
+            val panel = node(mediaBounds, "android.widget.FrameLayout", viewId = "app:id/$id", leaf = false)
+            assertTrue(select(listOf(panel, surface))!!.videoBlocked)
+            assertMedia(mediaBounds, select(listOf(panel, photo)))
+        }
+        val cover = node(mediaBounds, viewId = "app:id/video_player_cover")
+        assertMedia(mediaBounds, select(listOf(cover, surface)))
+    }
+
+    @Test
     fun commentsAndCoversRemainSelectableOutsideThePlayer() {
         val player = node(Rect(0, 0, 360, 200), "android.widget.VideoView")
         val hidden = node(mediaBounds, "android.widget.VideoView", visible = false)
@@ -142,6 +155,65 @@ class HoldMediaRegionTest {
             val caption = node(Rect(100, 180, 280, 220), "android.widget.TextView", text = "Caption")
             assertEquals("Caption", select(listOf(tile, caption))?.candidate?.text)
         }
+    }
+
+    @Test
+    fun aFileNameAndAChatImageHintCanDescribeTheSamePicture() {
+        val file = "读书会-识图扫码测试.png"
+        for (label in listOf("[图片]", "图片消息", "打开图片", "View image")) {
+            val tile = node(mediaBounds, text = file, description = label, longClickable = true)
+            assertMedia(mediaBounds, select(listOf(tile)))
+            val body = node(mediaBounds, text = "正文", description = label, longClickable = true)
+            assertEquals("正文", select(listOf(body))?.candidate?.text)
+        }
+        val text = node(mediaBounds, text = file, description = "下载文件", longClickable = true)
+        assertEquals(file, select(listOf(text))?.candidate?.text)
+    }
+
+    @Test
+    fun aBoundedPhotoWithOnlyAnImageActionLabelIsNotBodyText() {
+        val picture = node(mediaBounds, description = "查看大图", longClickable = true)
+        assertMedia(mediaBounds, select(listOf(picture)))
+        val text = node(mediaBounds, "android.widget.TextView", text = "查看大图", longClickable = true)
+        val button = node(Rect(24, 172, 240, 216), description = "查看大图", longClickable = true)
+        val message = node(mediaBounds, description = "查看大图的步骤", longClickable = true)
+        for (item in listOf(text, button, message)) {
+            assertEquals(item.text ?: item.contentDescription, select(listOf(item))?.candidate?.text)
+        }
+    }
+
+    @Test
+    fun clickAndFilenameMayBelongToDifferentNodesOfOnePicture() {
+        val tile = node(mediaBounds, "android.widget.FrameLayout", leaf = false, longClickable = true)
+        val file = node(mediaBounds, text = "card.png", depth = 1)
+        assertMedia(mediaBounds, select(listOf(tile, file)))
+        val row = node(mediaBounds, "android.widget.TextView", text = file.text, depth = 1)
+        assertEquals(file.text, select(listOf(tile, row))?.candidate?.text)
+        val other = node(Rect(0, 0, 360, 440), leaf = false, longClickable = true)
+        assertEquals(file.text, select(listOf(other, file))?.candidate?.text)
+        assertEquals(file.text, select(listOf(tile, node(mediaBounds, text = file.text)))?.candidate?.text)
+    }
+
+    @Test
+    fun aRepeatedFilenameInsideAPictureDoesNotReplaceItsPixels() {
+        val image = node(mediaBounds, "android.widget.ImageView", description = "card.png", leaf = false)
+        val label = node(Rect(36, 140, 322, 320), "android.widget.TextView", text = "card.png", depth = 1)
+        assertMedia(mediaBounds, select(listOf(image, label)))
+        for (value in listOf("other.png", "https://example.org/card.png", "标题")) {
+            val body = node(label.bounds, "android.widget.TextView", text = value, depth = 1)
+            assertEquals(value, select(listOf(image, body))?.candidate?.text)
+        }
+        val row = node(Rect(36, 180, 322, 218), "android.widget.TextView", text = "card.png", depth = 1)
+        assertEquals("card.png", select(listOf(image, row))?.candidate?.text)
+    }
+
+    @Test
+    fun aLandscapeTileWithoutARoleKeepsItsImageMenuInsteadOfAutomaticOcr() {
+        val tile = node(Rect(30, 140, 250, 260), "android.widget.FrameLayout", longClickable = true)
+        val selection = select(listOf(tile))!!
+        assertTrue(selection.isImage())
+        assertEquals(tile.bounds, selection.candidate!!.bounds)
+        assertFalse(selection.tryOcr)
     }
 
     @Test
@@ -276,10 +348,11 @@ class HoldMediaRegionTest {
         longClickable: Boolean = false,
         password: Boolean = false,
         editable: Boolean = false,
+        depth: Int = 0,
     ) = AccessibilityNodeSnapshot(
         bounds = bounds, packageName = "example.app", className = className, text = text,
         contentDescription = description, viewId = viewId, leaf = leaf, visible = visible,
-        longClickable = longClickable, password = password, editable = editable,
+        longClickable = longClickable, password = password, editable = editable, depth = depth,
     )
 
     private val mediaBounds = Rect(20, 120, 340, 360)

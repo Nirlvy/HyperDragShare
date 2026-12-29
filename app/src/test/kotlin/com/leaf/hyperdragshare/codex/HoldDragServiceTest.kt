@@ -38,6 +38,7 @@ class HoldDragServiceTest {
         var viewId: String? = null
         var role = "android.widget.TextView"
         var label = "Original"
+        var description: String? = null
         var password = false
         var longClick = false
         var unavailable = false
@@ -66,6 +67,7 @@ class HoldDragServiceTest {
                 isPassword = password
                 isLongClickable = longClick
                 text = label
+                contentDescription = description
                 owner?.let { Shadow.extract<ShadowAccessibilityNodeInfo>(this).setAccessibilityWindowInfo(it) }
                 setBoundsInScreen(Rect(30, 140, 250, 260))
             }
@@ -800,6 +802,46 @@ class HoldDragServiceTest {
     }
 
     @Test
+    fun aChatCardWithAFileNameAndImageHintOffersScanInsteadOfSegmentation() {
+        window.label = "读书会-扫码测试.png"
+        window.description = "[图片]"
+        window.longClick = true
+        press("android.view.View")
+        checkImageTools()
+    }
+
+    @Test
+    fun anUnlabelledWidePictureKeepsTheOriginalCropForScan() {
+        window.label = ""
+        window.longClick = true
+        press("android.widget.FrameLayout")
+        checkImageTools()
+    }
+
+    private fun checkImageTools() {
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        val edge = service.resources.displayMetrics.heightPixels - 38f
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, edge, 3200L)
+        main.idleFor(300, TimeUnit.MILLISECONDS)
+        val items = ReflectionHelpers.getField<List<android.view.View>>(controller, "menuItems")
+        val targets = items.map { it.tag as ShareTarget }
+        assertTrue(targets.any { it.key() == DropTools.RECOGNIZE })
+        assertFalse(targets.any { it.isTextSegmentation() })
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.REGION_IMAGE })
+        assertFalse(HoldLog.report(service).contains("读书会-扫码测试.png"))
+        assertEquals(1, screenshots.count)
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        assertSame(screenshots.frame, ReflectionHelpers.getField<CapturedContent>(session, "payload").bitmap)
+        // PNG staging may still be reading the bitmap after the overlay closes.
+        source.cancel()
+        main.idle()
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+        assertTrue(ReflectionHelpers.getField<Boolean>(session, "cancelled"))
+        assertFalse(HoldLog.entries.value.any { it.step == HoldLog.Step.ACTION })
+    }
+
+    @Test
     fun aNamedImageMovesWithTheFingerAcrossTheCenterUntilTheRealUp() {
         window.label = "读书会-扫码测试.png"
         window.longClick = true
@@ -1028,7 +1070,7 @@ class HoldDragServiceTest {
         assertEquals(1, trace.map { it.number }.distinct().size)
         assertEquals(
             listOf(
-                HoldLog.Step.ATTACHED, HoldLog.Step.PREVIEW, HoldLog.Step.MOVE,
+                HoldLog.Step.NODE_TEXT, HoldLog.Step.ATTACHED, HoldLog.Step.PREVIEW, HoldLog.Step.MOVE,
                 HoldLog.Step.MENU, HoldLog.Step.HIGHLIGHT,
                 *if (retainFocus == true) arrayOf(HoldLog.Step.FOREIGN_NOTICE, HoldLog.Step.PANE_UNLISTED)
                 else emptyArray(),

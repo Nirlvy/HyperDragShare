@@ -27,6 +27,8 @@ internal object HoldLog {
         INPUT_WAIT("等待读取触摸"), INPUT_READY("触摸输入已就绪"), FIRST_DOWN("已收到按下"),
         INPUT_RETRY("自动重连触摸输入"), INPUT_MANUAL("手动重连触摸输入"),
         INPUT_FAILED("自动重试已用完"), ATTACHED("已挂载小窗"), PREVIEW("拖动准备完成"), MOVE("已开始拖动"),
+        NODE_TEXT("将页面提供的文字用于文字菜单"), OCR_TEXT("已自动提取文字，使用文字菜单"),
+        REGION_IMAGE("已保留图片区域，使用图片菜单"),
         MENU("已显示目标菜单"), HIGHLIGHT("已高亮目标"), UP("收到松手"),
         NO_DRAG("小窗出现后未拖动足够距离"), NO_MENU("松手时菜单未展开"),
         NO_TARGET("松手前未选中目标"), LEFT_TARGET("松手时已离开原目标"),

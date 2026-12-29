@@ -41,7 +41,10 @@ internal object QuickDragRegion {
                     Rect.intersects(n.bounds, region)
             }
         ) return AccessibilityCandidateSelector.Selection(null)
-        val tryOcr = !item.strongImage && item.leaf && isLine(region) && settings.textSharingEnabled &&
+        // Wide chat pictures can fit the same crop bounds as a text line. Keep
+        // the image (and its scanner) unless the crop is short or very narrow.
+        val lineShape = region.height() < 72f * density || region.width() > region.height() * 3
+        val tryOcr = !item.strongImage && item.leaf && isLine(region) && lineShape && settings.textSharingEnabled &&
             AppRule.resolve(settings, item.sourcePackage) == AppRule.INHERIT &&
             settings.isTargetVisible(DropTools.OCR)
         return AccessibilityCandidateSelector.Selection(item, tryOcr)
