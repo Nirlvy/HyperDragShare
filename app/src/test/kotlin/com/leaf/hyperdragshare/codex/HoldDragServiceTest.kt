@@ -47,6 +47,7 @@ class HoldDragServiceTest {
         var password = false
         var longClick = false
         var withAttachmentChildren = false
+        var withCoverLayer = false
         var unavailable = false
         var reads = 0
         var owner: AccessibilityWindowInfo? = null
@@ -76,6 +77,14 @@ class HoldDragServiceTest {
                 contentDescription = description
                 owner?.let { Shadow.extract<ShadowAccessibilityNodeInfo>(this).setAccessibilityWindowInfo(it) }
                 setBoundsInScreen(frameBounds)
+                if (withCoverLayer) {
+                    Shadow.extract<ShadowAccessibilityNodeInfo>(this).addChild(AccessibilityNodeInfo.obtain().apply {
+                        packageName = "sample.app"
+                        className = "android.widget.FrameLayout"
+                        isVisibleToUser = true
+                        setBoundsInScreen(frameBounds)
+                    })
+                }
                 if (withAttachmentChildren) {
                     val parent = Shadow.extract<ShadowAccessibilityNodeInfo>(this)
                     fun add(role: String, rect: Rect, label: String? = null) {
@@ -481,6 +490,11 @@ class HoldDragServiceTest {
             assertEquals(0, screenshots.count)
             val reason = if (unavailable) HoldDiagnostics.Outcome.WINDOW_READ_FAILED else HoldDiagnostics.Outcome.NO_REGION
             assertEquals(reason, HoldDiagnostics.recent.value?.outcome)
+            val log = HoldLog.entries.value.filter { it.number == HoldDiagnostics.recent.value!!.number }
+            if (!unavailable) {
+                assertTrue(log.any { it.step == HoldLog.Step.REGION_BLANK && it.elapsed < 1000L })
+                assertFalse(cardClaimed())
+            }
         }
     }
 
@@ -748,6 +762,36 @@ class HoldDragServiceTest {
         val session = ReflectionHelpers.getField<Any>(controller, "session")
         assertSame(screenshots.frame, ReflectionHelpers.getField<CapturedContent>(session, "payload").bitmap)
         liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+    }
+
+    @Test
+    fun aFeedCoverClaimsBothPortalCardRequestsBeforePreviewAndReleasesOnUp() {
+        service.getSharedPreferences("drag_share_settings", 0).edit().putLong("hold_duration_ms", 1200L).commit()
+        window.label = ""
+        window.viewId = "sample.app:id/cover_layout"
+        window.withCoverLayer = true
+        press("android.widget.FrameLayout")
+        advanceHoldTo(392)
+        assertTrue(cardClaimed())
+        advanceHoldTo(422)
+        assertTrue(cardClaimed())
+        assertFalse(controller.hasGesture())
+        val image = portalBitmap()
+        assertTrue(portalOffer(requireNotNull(portalRequest()), image))
+        advanceHoldTo(1200)
+        assertTrue(controller.isActive())
+        assertSame(screenshots.frame, previewContent().bitmap)
+        assertTrue(previewContent().fileScan?.hasCrop() == true)
+        assertEquals(1, dragToMenu().count { it.key() == DropTools.RECOGNIZE })
+        val lock = HoldLog.entries.value.single { it.step == HoldLog.Step.REGION_LOCKED }
+        assertTrue(lock.elapsed < 392L)
+        // The two queries above are independent. The log intentionally coalesces each step.
+        assertEquals(1, HoldLog.entries.value.count { it.step == HoldLog.Step.PORTAL_CARD_SKIPPED })
+        source.onPointerEvent(MotionEvent.ACTION_UP, 112f, 200f, 3400L)
+        assertFalse(cardClaimed())
+        main.idle()
+        assertFalse(controller.hasGesture())
+        assertEquals(1, screenshots.count)
     }
 
     private fun holdNamedPicture() {

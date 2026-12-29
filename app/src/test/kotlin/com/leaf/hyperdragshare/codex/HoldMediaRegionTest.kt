@@ -129,6 +129,84 @@ class HoldMediaRegionTest {
     }
 
     @Test
+    fun anIndependentFeedCoverCanBeCustomDrawnAndHaveAPrefixedResourceName() {
+        val wide = Rect(30, 130, 190, 220)
+        val classic = Rect(30, 110, 190, 230)
+        val items = listOf(
+            node(wide, "android.widget.FrameLayout", viewId = "sample:id/feed_video_cover"),
+            node(classic, "sample.SimpleDraweeView", viewId = "sample:id/cover"),
+            node(classic, "sample.VideoCoverView"),
+        )
+        for (cover in items) assertMedia(cover.bounds, select(listOf(cover)))
+    }
+
+    @Test
+    fun feedAndGridCoversKeepTheirOwnBoundsWhenOnlyTheWrapperHasAnId() {
+        val b = Rect(20, 110, 180, 210)
+        val title = node(Rect(20, 211, 180, 249), "android.widget.TextView", text = "Title", depth = 1)
+        for (id in listOf("cover_layout", "cover_parent", "cover")) {
+            val frame = node(b, "android.widget.FrameLayout", viewId = "sample:id/$id", leaf = false, depth = 1)
+            val blank = node(b, "android.widget.FrameLayout", depth = 2)
+            val tree = listOf(node(Rect(20, 110, 180, 290), leaf = false), frame, blank, title)
+            assertMedia(b, select(tree))
+            assertMedia(b, select(listOf(node(b, "android.widget.FrameLayout", viewId = "sample:id/$id"))))
+            assertNull(select(listOf(frame))?.candidate)
+            val body = node(b, "android.widget.TextView", text = "caption", depth = 2)
+            assertEquals("caption", select(listOf(frame, body))?.candidate?.text)
+            assertNull(select(listOf(frame, node(b, "android.widget.FrameLayout", depth = 3)))?.candidate)
+            assertNull(select(listOf(frame, node(b, "android.widget.FrameLayout", depth = 2, visible = false)))?.candidate)
+            assertNull(select(listOf(frame, blank, node(b, "android.widget.ImageButton")))?.candidate)
+            assertTrue(select(tree + node(b, "android.widget.VideoView"))!!.videoBlocked)
+        }
+    }
+
+    @Test
+    fun searchAndFeedBadgesIdentifyAnOtherwiseAnonymousCoverInTheSameCard() {
+        for ((w, h, badgeId) in listOf(
+            Triple(172, 97, "duration_badge"), Triple(135, 76, "duration"), Triple(160, 100, "cover_bottom_info_container"),
+        )) {
+            val b = Rect(10, 150, 10 + w, 150 + h)
+            val card = node(Rect(4, 130, 350, 275), "android.view.ViewGroup", leaf = false)
+            val tile = node(b, "android.widget.FrameLayout", depth = 1)
+            val badge = node(Rect(b.right - 36, b.bottom - 15, b.right, b.bottom),
+                "android.widget.TextView", viewId = "sample:id/$badgeId", text = "02:18", depth = 1)
+            val title = node(Rect(190, 150, 345, 225), "android.widget.TextView",
+                viewId = "sample:id/title", text = "Video title", depth = 1)
+            val tree = listOf(card, tile, badge, title)
+            assertMedia(b, select(tree))
+            assertEquals(title.text, select(tree, x = 200f)?.candidate?.text)
+            assertNull(select(listOf(card, tile, title))?.candidate)
+            assertNull(select(listOf(card, tile, badge))?.candidate)
+            assertNull(select(listOf(card, tile, card, badge, title))?.candidate)
+            val merged = node(b, "android.widget.FrameLayout", leaf = false, depth = 1)
+            val body = node(Rect(12, 154, 111, 170), "android.widget.TextView", text = "Body", depth = 2)
+            assertNull(select(listOf(card, merged, body, badge, title))?.candidate)
+            val layer = node(b, "android.widget.FrameLayout", depth = 2)
+            assertNull(select(listOf(card, merged, layer, body, badge, title))?.candidate)
+            val text = node(Rect(10, 140, 120, 214), "android.widget.TextView", text = "Real text", depth = 1)
+            assertEquals(text.text, select(tree + text)?.candidate?.text)
+            assertNull(select(tree + node(b, "android.widget.EditText", editable = true))?.candidate)
+            assertTrue(select(tree + node(b, "android.widget.VideoView"))!!.videoBlocked)
+        }
+    }
+
+    @Test
+    fun searchDurationCanBeNestedOnlyInsideItsLocalBadge() {
+        val b = Rect(10, 150, 182, 247)
+        val card = node(Rect(4, 130, 350, 275), "android.view.ViewGroup", leaf = false)
+        val tile = node(b, "android.widget.FrameLayout", depth = 1)
+        val title = node(Rect(190, 150, 345, 225), "android.widget.TextView",
+            viewId = "sample:id/title", text = "Video title", depth = 1)
+        val duration = node(Rect(145, 220, 176, 241), "android.widget.TextView",
+            viewId = "sample:id/duration", text = "02:18", depth = 2)
+        fun result(wrapper: Rect) = select(listOf(card, tile, node(wrapper, "android.widget.FrameLayout",
+            leaf = false, depth = 1), duration, title))
+        assertMedia(b, result(Rect(142, 217, 181, 245)))
+        assertNull(result(Rect(8, 135, 349, 264))?.candidate)
+        assertNull(result(Rect(25, 220, 65, 240))?.candidate)
+    }
+
+    @Test
     fun coverHintsNeverTurnBodyTextLinksOrActionsIntoPictures() {
         val id = "example.app:id/video_cover"
         for (item in listOf(

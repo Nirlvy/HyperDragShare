@@ -366,10 +366,10 @@ class DragShareAccessibilityService : AccessibilityService() {
         y: Float,
         gestureId: Long,
         origin: HoldOrigin?,
-        onMiss: (Outcome) -> Unit,
+        onMiss: (Outcome, HoldLog.Step?) -> Unit,
     ): AccessibilityCandidateSelector.Selection? {
         if (!isAccessibilityCaptureEnabled()) {
-            onMiss(Outcome.DISABLED)
+            onMiss(Outcome.DISABLED, null)
             trace("gesture=" + gestureId + " selection skipped disabled")
             return null
         }
@@ -380,7 +380,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         } catch (_: RuntimeException) {
             null
         } ?: run {
-            onMiss(Outcome.WINDOW_READ_FAILED)
+            onMiss(Outcome.WINDOW_READ_FAILED, null)
             return null
         }
         try {
@@ -407,11 +407,20 @@ class DragShareAccessibilityService : AccessibilityService() {
                 snapshots, x, y, screen[0], screen[1], density, settings,
             )
             if (selection == null && settings.debugEnabled) {
-                onMiss(when {
-                    budget.exhausted -> Outcome.TREE_LIMIT
-                    snapshots.any { it.visible && it.bounds.contains(x.toInt(), y.toInt()) } -> Outcome.NO_REGION
-                    else -> Outcome.NO_TARGET
-                })
+                // Use the existing snapshot only. Do not log identifiers, labels or geometry.
+                val hits = snapshots.filter { it.visible && it.bounds.contains(x.toInt(), y.toInt()) }
+                val smallest = hits.minOfOrNull { it.bounds.width().toLong() * it.bounds.height() }
+                when {
+                    budget.exhausted -> onMiss(Outcome.TREE_LIMIT, null)
+                    smallest == null -> onMiss(Outcome.NO_TARGET, null)
+                    else -> onMiss(Outcome.NO_REGION, when {
+                        budget.incomplete -> HoldLog.Step.REGION_PARTIAL
+                        smallest >= screen[0].toLong() * screen[1] / 2 -> HoldLog.Step.REGION_PAGE
+                        hits.none { it.leaf } -> HoldLog.Step.REGION_CONTAINER
+                        hits.any { it.leaf && !it.viewId.isNullOrBlank() } -> HoldLog.Step.REGION_TAGGED
+                        else -> HoldLog.Step.REGION_BLANK
+                    })
+                }
             }
             val candidate = selection?.candidate ?: return selection
             if (candidate.sourcePackage != source) return AccessibilityCandidateSelector.Selection(null)
@@ -430,7 +439,7 @@ class DragShareAccessibilityService : AccessibilityService() {
                 candidate, fileScan = fileScan,
             )
         } catch (error: RuntimeException) {
-            onMiss(Outcome.WINDOW_READ_FAILED)
+            onMiss(Outcome.WINDOW_READ_FAILED, null)
             DragShareLog.w(TAG, "gesture=$gestureId window snapshot failed", error)
             return null
         } finally {

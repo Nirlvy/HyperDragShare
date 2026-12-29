@@ -30,9 +30,12 @@ internal object HoldMediaRegion {
         """(?:^|_)(?:(?:media|image|photo|video)_(?:preview|thumbnail|player|surface|view)|(?:post|media|content)_(?:image|photo|video))$""",
     )
     private val coverId = Regex(
-        """(?:iv_)?(?:(?:image|media|video|video_player)_)?(?:cover|thumbnail)(?:_?(?:image(?:_?view)?|view))?""",
+        """(?:(?:feed|card|search|result|iv|image|media|video|video_player|square)_){0,3}(?:cover|thumbnail)(?:_?(?:image(?:_?view)?|view))?""",
         RegexOption.IGNORE_CASE,
     )
+    private val coverFrames = setOf("cover_layout", "cover_parent", "cover_container")
+    private val coverBadges = setOf("duration", "duration_badge", "cover_bottom_info_container")
+    private val titleIds = setOf("title", "title_v2", "video_title", "tv_title")
     private val coverLabel = Regex(
         """^(?:(?:视频)?(?:封面|缩略图)|(?:video\s+)?(?:cover|thumbnail))(?=$LABEL_END)""",
         RegexOption.IGNORE_CASE,
@@ -187,18 +190,25 @@ internal object HoldMediaRegion {
         ) return Evidence.ROLE
         val card = name == "View" || name == "ViewGroup" ||
             name.endsWith("Layout") || name.endsWith("CardView")
-        if (card && (leaf || text.isNullOrBlank())) {
+        val coverView = name.endsWith("CoverView") || name.endsWith("ThumbnailView")
+        if ((card || coverView || name.endsWith("DraweeView")) && (leaf || text.isNullOrBlank())) {
             val label = contentDescription.orEmpty().trim()
             val id = viewId.orEmpty().substringAfterLast('/')
             val cover = coverLabel.find(label)
-            // A merged card or a caption starting with "Video cover" has no independent image boundary.
-            if (cover != null || coverId.matches(id)) {
+            if (coverView || cover != null || id in coverFrames || coverId.matches(id)) {
                 val descriptiveOnly = label.isEmpty() || cover?.value == label ||
                     videoLabel.matches(label) || imageLabel.matches(label)
-                if (leaf && text.isNullOrBlank() && descriptiveOnly) return Evidence.COVER
-            } else if (imageLabel.containsMatchIn(label) || videoLabel.containsMatchIn(label) ||
-                mediaId.containsMatchIn(id)
-            ) return Evidence.LABEL_OR_ID
+                if (text.isNullOrBlank() && descriptiveOnly &&
+                    (leaf || hasMatchingLayer(nodes))
+                ) return Evidence.COVER
+            } else if (card) {
+                if (imageLabel.containsMatchIn(label) || videoLabel.containsMatchIn(label) ||
+                    mediaId.containsMatchIn(id)
+                ) return Evidence.LABEL_OR_ID
+                if (id.isEmpty() && label.isEmpty() && text.isNullOrBlank() &&
+                    hasCardMetadata(nodes, density) && (leaf || hasMatchingLayer(nodes))
+                ) return Evidence.COVER
+            }
         }
 
         val shortSide = minOf(bounds.width(), bounds.height())
@@ -226,6 +236,68 @@ internal object HoldMediaRegion {
             longSide <= shortSide * 2f && bounds.area() < screenArea / 2
         ) return Evidence.LONG_CLICKABLE_LEAF
         return null
+    }
+
+    // Android may expose a named cover as a FrameLayout wrapping an unlabelled drawing layer.
+    // The blank child must occupy this exact box. Never enlarge a crop to the enclosing post.
+    private fun AccessibilityNodeSnapshot.hasMatchingLayer(nodes: List<AccessibilityNodeSnapshot>): Boolean {
+        val index = nodes.indexOf(this)
+        if (index < 0) return false
+        var found = false
+        for (i in index + 1 until nodes.size) {
+            val child = nodes[i]
+            if (child.depth <= depth) break
+            if (!child.visible || child.bounds.isEmpty) continue
+            // Multiple visible layers or a caption at a different position may be a merged post.
+            if (found || child.depth != depth + 1 || !child.leaf || child.bounds != bounds ||
+                child.packageName != packageName || child.windowLayer != windowLayer ||
+                child.password || child.isControl() || !child.text.isNullOrBlank() ||
+                !child.contentDescription.isNullOrBlank()
+            ) return false
+            val name = child.className.orEmpty().substringAfterLast('.')
+            found = name == "View" || name == "ViewGroup" || name.endsWith("Layout") ||
+                name.endsWith("ImageView") || name.endsWith("DraweeView")
+            if (!found) return false
+        }
+        return found
+    }
+
+    // On some feeds only the duration badge and title keep their view ids. Both must
+    // belong to this card. Their positions verify an existing node, never define a crop.
+    private fun AccessibilityNodeSnapshot.hasCardMetadata(nodes: List<AccessibilityNodeSnapshot>, density: Float): Boolean {
+        if (depth == 0 || insideWebView || bounds.width() < 80f * density ||
+            bounds.width().toFloat() !in bounds.height() * 1.4f..bounds.height() * 2.1f
+        ) return false
+        var parent = nodes.indexOf(this) - 1
+        while (parent >= 0 && nodes[parent].depth >= depth) parent--
+        val card = nodes.getOrNull(parent) ?: return false
+        if (card.depth != depth - 1 || !card.visible || card.leaf || card.password || card.isControl() ||
+            card.packageName != packageName || card.windowLayer != windowLayer ||
+            !card.bounds.contains(bounds) || card.bounds == bounds
+        ) return false
+        fun isLocalBadge(b: Rect) = bounds.contains(b) && !b.isEmpty &&
+            b.height() <= bounds.height() / 2 && b.centerY() >= bounds.centerY()
+        var badge = false
+        var badgeBox: Rect? = null
+        var title = false
+        for (i in parent + 1 until nodes.size) {
+            val item = nodes[i]
+            if (item.depth < depth) break
+            if (item.depth == depth) badgeBox = null
+            if (!item.visible || item.packageName != packageName || item.windowLayer != windowLayer ||
+                item.bounds.isEmpty || item.password || item.isControl()
+            ) continue
+            val b = item.bounds
+            if (item.depth == depth && !item.leaf && isLocalBadge(b)) badgeBox = b
+            val id = item.viewId?.substringAfterLast('/') ?: continue
+            if (item.depth == depth && id in coverBadges && isLocalBadge(b)) badge = true
+            if (item.depth == depth + 1 && id == "duration" && badgeBox?.contains(b) == true) badge = true
+            if (id in titleIds && item.depth <= depth + 1 && card.bounds.contains(b) &&
+                !Rect.intersects(b, bounds) && (!item.text.isNullOrBlank() || !item.contentDescription.isNullOrBlank())
+            ) title = true
+            if (badge && title) return true
+        }
+        return false
     }
 
     private fun AccessibilityNodeSnapshot.isControl(): Boolean {

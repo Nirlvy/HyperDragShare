@@ -158,12 +158,16 @@ internal class AccessibilityContentCaptureSource(
                     return@execute
                 }
                 var miss = Outcome.NO_TARGET
+                var detail: HoldLog.Step? = null
                 val selection = service.selectCandidateAt(
                     stableX,
                     stableY,
                     gestureId,
                     origin,
-                ) { miss = it }
+                ) { reason, step ->
+                    miss = reason
+                    detail = step
+                }
                 if (selection == null || selection.candidate == null) {
                     // A protected control is a final rejection, not a transient empty tree.
                     val retry = selection == null && !retried && canSample(gestureId)
@@ -175,12 +179,16 @@ internal class AccessibilityContentCaptureSource(
                         )
                     } else {
                         mainHandler.post {
-                            fail(gestureId, when {
+                            val reason = when {
                                 selection?.videoBlocked == true -> Outcome.VIDEO
                                 selection != null -> Outcome.EXCLUDED
                                 !canSample(gestureId) -> Outcome.UNSTABLE
                                 else -> miss
-                            })
+                            }
+                            if (reason == Outcome.NO_REGION && gestureDetector.isCapturing(gestureId)) {
+                                detail?.let { diagnostic?.traceFor(gestureId)?.note(it) }
+                            }
+                            fail(gestureId, reason)
                         }
                     }
                     return@execute
@@ -348,7 +356,8 @@ internal class AccessibilityContentCaptureSource(
         val receive = eligible && FilenameScan.enabled(DragShareSettings.readLocal(service), pkg, content.isImage())
         synchronized(gestureDetector) {
             if (gestureDetector.isCapturing(id)) {
-                PortalCardGuard.claim(cardOwner, id, trace = diagnostic?.traceFor(id))
+                val trace = diagnostic?.traceFor(id)
+                PortalCardGuard.claim(cardOwner, id, trace = trace)
                 if (receive && held?.id == id && pkg != null && bounds != null &&
                     bounds.contains(x.toInt(), y.toInt())
                 ) {
@@ -357,7 +366,7 @@ internal class AccessibilityContentCaptureSource(
                     val receiveFor = held.duration + if (tryOcr) 0L else PORTAL_GRACE_MS
                     PortalImageBridge.begin(
                         cardOwner, id, pkg, bounds, PointF(x, y), 10f * service.resources.displayMetrics.density,
-                        held.downAt, receiveFor, content.isImage(), file?.portalBounds, diagnostic?.traceFor(id),
+                        held.downAt, receiveFor, content.isImage(), file?.portalBounds, trace,
                     ) { observed ->
                         origin === held && inputReady() && held.permitsPortalPick(service.sceneGeneration, observed)
                     }
@@ -365,6 +374,7 @@ internal class AccessibilityContentCaptureSource(
                         { PortalImageBridge.expire(cardOwner, id) }, held.downAt + receiveFor,
                     )
                 }
+                if (content.isImage()) trace?.note(HoldLog.Step.REGION_LOCKED)
             }
         }
         gestureDetector.afterIntent(id, onDiscard = {
