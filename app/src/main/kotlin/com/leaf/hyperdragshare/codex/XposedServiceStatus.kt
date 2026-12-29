@@ -128,6 +128,27 @@ internal object XposedServiceStatus {
     }
 
     /** A portal target is the portal process itself or one of its private sub processes. */
+    // Exported on demand on the IO dispatcher. Never launch Taplus or wait for a binder here.
+    fun describePortal(): String {
+        val bound = service.value
+        val covered = bound?.let { scopeIncludesPortal(it, PORTAL_PACKAGE) }
+        val scope = when (covered) {
+            true -> "已包含"
+            false -> "未包含"
+            null -> "未知"
+        }
+        val state = if (covered == false) PortalInjectionState.NotInjected
+            else bound?.let { portalInjection(it, PORTAL_PACKAGE) }
+        val status = when (state) {
+            PortalInjectionState.Injected -> "已加载当前版本"
+            PortalInjectionState.Stale -> "版本过期或加载失败"
+            PortalInjectionState.Stopped -> "未发现活动目标"
+            PortalInjectionState.NotInjected -> "不在作用域内"
+            null -> "未知"
+        }
+        return "传送门作用域 $scope · 框架报告 $status"
+    }
+
     private fun HookedTarget.belongsTo(portalPackage: String): Boolean =
         processName == portalPackage || processName.startsWith("$portalPackage:")
 

@@ -26,15 +26,22 @@ internal object PortalImageBridge {
         val down: Long,
         val duration: Long,
         val image: Boolean,
-        val sameScene: () -> Boolean,
+        val alternate: Rect?,
+        val sameScene: (Long?) -> Boolean,
     ) {
         var token: String? = null
+        var acceptedAt: Long? = null
         var bitmap: Bitmap? = null
-        var sawText = false
+        var issue = HoldLog.Step.PORTAL_NONE
 
-        fun accepts(settings: DragShareSettings, now: Long) =
-            now - down in 0 until duration && sameScene() &&
+        fun accepts(settings: DragShareSettings, now: Long, observed: Long? = acceptedAt): Boolean {
+            val valid = now - down in 0 until duration && sameScene(observed) &&
                 FilenameScan.enabled(settings, pkg, image)
+            if (!valid && settings.debugEnabled && issue != HoldLog.Step.PORTAL_TEXT) {
+                issue = HoldLog.Step.PORTAL_REJECTED
+            }
+            return valid
+        }
 
         fun matches(data: Bundle, now: Long): Boolean {
             if (data.getString("source") != pkg || data.getLong("observed", -1) !in down..now) return false
@@ -44,38 +51,52 @@ internal object PortalImageBridge {
             // finger is insufficient: it could be the page, a parent row or a neighbour.
             return abs(p.x - point.x) <= slop && abs(p.y - point.y) <= slop &&
                 b.contains(point.x.toInt(), point.y.toInt()) && b.contains(p.x.toInt(), p.y.toInt()) &&
-                abs(b.left.toLong() - bounds.left) <= slop && abs(b.top.toLong() - bounds.top) <= slop &&
-                abs(b.right.toLong() - bounds.right) <= slop && abs(b.bottom.toLong() - bounds.bottom) <= slop
+                (aligned(b, bounds) || (alternate != null && aligned(b, alternate)))
         }
+
+        private fun aligned(b: Rect, expected: Rect) =
+            abs(b.left.toLong() - expected.left) <= slop && abs(b.top.toLong() - expected.top) <= slop &&
+                abs(b.right.toLong() - expected.right) <= slop && abs(b.bottom.toLong() - expected.bottom) <= slop
     }
 
-    class Result(val bitmap: Bitmap?, val sawText: Boolean)
+    class Result(val bitmap: Bitmap?, val issue: HoldLog.Step)
     private var active: Slot? = null
 
     @Synchronized
     fun begin(
         owner: Any, id: Long, pkg: String, bounds: Rect, point: PointF, slop: Float,
-        down: Long, duration: Long, image: Boolean, sameScene: () -> Boolean,
+        down: Long, duration: Long, image: Boolean, alternate: Rect? = null, sameScene: (Long?) -> Boolean,
     ) {
         active?.bitmap?.recycle()
-        active = Slot(owner, id, pkg, Rect(bounds), point, slop, down, duration, image, sameScene)
+        active = Slot(owner, id, pkg, Rect(bounds), point, slop, down, duration, image, alternate?.let(::Rect), sameScene)
     }
 
     @Synchronized
     fun waiting(settings: DragShareSettings): Boolean {
         val slot = active ?: return false
-        return slot.token == null && slot.accepts(settings, SystemClock.uptimeMillis())
+        val waiting = slot.token == null && slot.accepts(settings, SystemClock.uptimeMillis())
+        if (waiting && settings.debugEnabled && slot.issue == HoldLog.Step.PORTAL_NONE) {
+            slot.issue = HoldLog.Step.PORTAL_UNSUPPORTED
+        }
+        return waiting
     }
 
     @Synchronized
     fun request(settings: DragShareSettings, data: Bundle): String? {
         val slot = active ?: return null
         val now = SystemClock.uptimeMillis()
-        if (slot.token != null || !slot.accepts(settings, now) || !slot.matches(data, now)) return null
-        if (!data.getBoolean("image")) {
-            if (settings.debugEnabled) slot.sawText = true
+        val observed = data.getLong("observed", -1)
+        if (slot.token != null || !slot.accepts(settings, now, observed)) return null
+        if (!slot.matches(data, now)) {
+            if (settings.debugEnabled && slot.issue != HoldLog.Step.PORTAL_TEXT) slot.issue = HoldLog.Step.PORTAL_MISMATCH
             return null
         }
+        if (!data.getBoolean("image")) {
+            if (settings.debugEnabled) slot.issue = HoldLog.Step.PORTAL_TEXT
+            return null
+        }
+        if (settings.debugEnabled) slot.issue = HoldLog.Step.PORTAL_PENDING
+        slot.acceptedAt = observed
         return UUID.randomUUID().toString().also { slot.token = it }
     }
 
@@ -98,7 +119,7 @@ internal object PortalImageBridge {
         val slot = active ?: return null
         if (slot.owner !== owner || slot.id != id) return null
         active = null
-        return Result(slot.bitmap, slot.sawText)
+        return Result(slot.bitmap, slot.issue)
     }
 
     @Synchronized

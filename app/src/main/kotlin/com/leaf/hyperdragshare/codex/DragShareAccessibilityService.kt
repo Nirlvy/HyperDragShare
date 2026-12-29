@@ -17,6 +17,10 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+import android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM
 import androidx.core.content.ContextCompat
 import com.leaf.hyperdragshare.codex.HoldDiagnostics.Outcome
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -125,7 +129,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         ) {
             sceneGeneration++
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                captureSource?.onWindowChanged(event.packageName?.toString(), event.windowId)
+                captureSource?.onWindowChanged(event.packageName?.toString(), event.windowId, event.eventTime)
             }
         }
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
@@ -143,27 +147,58 @@ class DragShareAccessibilityService : AccessibilityService() {
 
     // Only inspect window metadata. The event may announce a pane that has no window
     // in the interactive list, including a non-touchable preview owned by this app.
-    internal fun keepAfterNotice(held: HoldOrigin, id: Int, own: Boolean, trace: HoldLog.Trace?): Boolean {
+    internal fun keepAfterNotice(
+        held: HoldOrigin, id: Int, pkg: String?, eventTime: Long, trace: HoldLog.Trace?,
+    ): Boolean {
         val preview = controller?.isActive() == true
-        trace?.note(if (own) HoldLog.Step.OWN_NOTICE else HoldLog.Step.FOREIGN_NOTICE)
+        val own = pkg == packageName
+        val portal = pkg == PORTAL_PACKAGE
+        val now = SystemClock.uptimeMillis()
+        val noticedAt = eventTime.takeIf { it in 1..now } ?: now
+        trace?.note(when {
+            own -> HoldLog.Step.OWN_NOTICE
+            portal -> HoldLog.Step.PORTAL_NOTICE
+            else -> HoldLog.Step.FOREIGN_NOTICE
+        })
         return checkWindows(trace) { current ->
             val announced = current.firstOrNull { id >= 0 && it.id == id }
-            if (current.hasOtherForeground(held)) {
-                trace?.note(HoldLog.Step.FOCUS_TRANSFER)
+            if (own && announced?.type == TYPE_APPLICATION) {
+                trace?.note(HoldLog.Step.OWN_ACTIVITY)
                 return@checkWindows false
             }
-            if (preview && own && announced?.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+            val ownOverlay = preview && own && announced?.type == TYPE_ACCESSIBILITY_OVERLAY
+            if (ownOverlay) {
+                held.previewOverlay = id
                 trace?.note(HoldLog.Step.OWN_OVERLAY)
-                return@checkWindows true
+                // Without an original id a passive preview alone can stay up, but cannot authorize a drop.
+                if (!held.hasSourceWindow && current.size == 1 && !current.single().isFocused) {
+                    return@checkWindows true
+                }
             }
-            if (!current.originalFocused(held)) {
-                trace?.note(HoldLog.Step.FOCUS_LOST)
-                return@checkWindows false
+            // A pane id can be absent, point to a passive layer, or come from our preview above a card.
+            // Distinguish the known card from other system dialogs on every recheck.
+            val portalOverlay = portal && announced?.type == TYPE_SYSTEM
+            val card = if (portalOverlay || (portal && announced == null) || (own && preview)) {
+                current.singleOrNull { it.isFocused }?.takeIf { (!portalOverlay || it !== announced) && it.isPortalCard() }
+            } else null
+            if (card != null) {
+                if (card.id != held.portalOverlay) {
+                    held.portalOverlay = card.id
+                    held.portalNeedsTitle = true
+                }
+            } else if (portalOverlay && current.none {
+                    it.id == held.portalOverlay && it.type == TYPE_SYSTEM && it.isFocused
+                }
+            ) {
+                held.portalOverlay = id
+                held.portalNeedsTitle = false
+                trace?.note(HoldLog.Step.PORTAL_OVERLAY)
             }
+            if (!current.retainsSource(held, trace)) return@checkWindows false
+            if (portal && (portalOverlay || card != null)) held.retainPortalPick(sceneGeneration, noticedAt)
+            if (ownOverlay || portalOverlay || card != null) return@checkWindows true
             when (announced?.type) {
-                AccessibilityWindowInfo.TYPE_INPUT_METHOD,
-                AccessibilityWindowInfo.TYPE_SYSTEM,
-                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> {
+                TYPE_INPUT_METHOD, TYPE_SYSTEM, TYPE_ACCESSIBILITY_OVERLAY -> {
                     trace?.note(HoldLog.Step.TRANSIENT)
                     return@checkWindows true
                 }
@@ -183,16 +218,66 @@ class DragShareAccessibilityService : AccessibilityService() {
     }
 
     internal fun originalStillFocused(held: HoldOrigin): Boolean = checkWindows(null) { current ->
-        current.originalFocused(held) && !current.hasOtherForeground(held)
+        current.retainsSource(held)
     }
 
-    private fun List<AccessibilityWindowInfo>.originalFocused(held: HoldOrigin) = any {
-        held.ownsWindow(it.id) && it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
-    }
+    // Portal 4.2.1. Compare the window metadata in place, never store or log the title.
+    private fun AccessibilityWindowInfo.isPortalCard() =
+        id >= 0 && type == TYPE_SYSTEM && title?.let { "TaplusMainFloatView".contentEquals(it) } == true
 
-    private fun List<AccessibilityWindowInfo>.hasOtherForeground(held: HoldOrigin) = any {
-        !held.ownsWindow(it.id) &&
-            (it.isFocused || (it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive))
+    // Input focus can move to a known overlay while the touched application remains active.
+    // Apply the same checks on the initial notice, later focus changes and the actual drop.
+    private fun List<AccessibilityWindowInfo>.retainsSource(held: HoldOrigin, trace: HoldLog.Trace? = null): Boolean {
+        val original = firstOrNull { held.ownsWindow(it.id) && it.type == TYPE_APPLICATION }
+        var overlayFocused = false
+        var portalInFront = false
+        for (window in this) {
+            if (window === original) continue
+            if (!window.isFocused && !(window.type == TYPE_APPLICATION && window.isActive)) continue
+            if (window.id >= 0 && window.type == TYPE_APPLICATION && window.id == held.sourcePane &&
+                !window.isFocused && original?.isFocused == true
+            ) {
+                trace?.note(HoldLog.Step.SOURCE_PANE)
+                continue
+            }
+            val knownOverlay = when (window.type) {
+                TYPE_ACCESSIBILITY_OVERLAY -> window.id == held.previewOverlay
+                TYPE_SYSTEM -> window.id == held.portalOverlay && (!held.portalNeedsTitle ||
+                    original?.isActive == true && none { it !== window && it.isFocused } && window.isPortalCard())
+                else -> false
+            }
+            if (window.id >= 0 && knownOverlay) {
+                if (window.type == TYPE_SYSTEM && held.portalNeedsTitle) trace?.note(HoldLog.Step.PORTAL_CARD)
+                // Some systems give the same window both focus and active status. Only a
+                // matching Taplus event can identify it here. Never infer ownership from a
+                // title alone, and reject another application even if it is currently passive.
+                if (window.type == TYPE_SYSTEM && !held.portalNeedsTitle && window.isActive &&
+                    original != null && window.layer > original.layer && window.displayId == original.displayId &&
+                    none { it !== original && it.type == TYPE_APPLICATION } &&
+                    none { it !== window && (it.isFocused || it.isActive) }
+                ) {
+                    portalInFront = true
+                    trace?.note(HoldLog.Step.PORTAL_FRONT)
+                }
+                overlayFocused = true
+                continue
+            }
+            trace?.note(when (window.type) {
+                TYPE_APPLICATION -> HoldLog.Step.OTHER_APPLICATION
+                TYPE_SYSTEM -> HoldLog.Step.OTHER_SYSTEM
+                TYPE_ACCESSIBILITY_OVERLAY -> HoldLog.Step.OTHER_PREVIEW
+                TYPE_INPUT_METHOD -> HoldLog.Step.OTHER_INPUT
+                else -> HoldLog.Step.FOCUS_TRANSFER
+            })
+            trace?.note(HoldLog.Step.FOCUS_TRANSFER)
+            return false
+        }
+        if (!portalInFront && original?.isFocused != true && !(overlayFocused && original?.isActive == true)) {
+            trace?.note(HoldLog.Step.FOCUS_LOST)
+            return false
+        }
+        if (overlayFocused && !portalInFront) trace?.note(HoldLog.Step.OVERLAY_FOCUS)
+        return true
     }
 
     private inline fun checkWindows(
@@ -317,9 +402,16 @@ class DragShareAccessibilityService : AccessibilityService() {
             }
             val candidate = selection?.candidate ?: return selection
             if (candidate.sourcePackage != source) return AccessibilityCandidateSelector.Selection(null)
+            val complete = !budget.exhausted && !budget.incomplete
+            FilenameScan.forIcon(
+                candidate, snapshots, screen[0], screen[1], density, settings, complete,
+            )?.let {
+                trace("gesture=$gestureId selected=${it.candidate?.kind} nodes=${snapshots.size}")
+                return it
+            }
             trace("gesture=$gestureId selected=${candidate.kind} nodes=${snapshots.size}")
             val fileScan = FilenameScan.forText(
-                candidate, snapshots, screen[0], screen[1], density, settings, complete = !budget.exhausted && !budget.incomplete,
+                candidate, snapshots, screen[0], screen[1], density, settings, complete,
             )
             return if (fileScan == null) selection else AccessibilityCandidateSelector.Selection(
                 candidate, fileScan = fileScan,

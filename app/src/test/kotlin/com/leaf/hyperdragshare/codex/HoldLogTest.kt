@@ -37,6 +37,42 @@ class HoldLogTest {
         }).saveLocal(app)
     }
 
+    @Test
+    fun exportSeparatesLastHandshakeAndLiveStateAndIncludesGuardDecisionOnlyInDebug() {
+        val owner = Any()
+        fun report(version: Long) = ModuleActivation.recordInjected(app, Bundle().apply {
+            putLong(ModuleActivation.EXTRA_VERSION_CODE, version)
+            putInt(ModuleActivation.EXTRA_PORTAL_PID, 8765432)
+        })
+        enable()
+        try {
+            val settings = DragShareSettings.readLocal(app)
+            report(BuildConfig.VERSION_CODE - 1L)
+            assertTrue(HoldLog.report(app).contains("上次握手  其他版本"))
+            report(BuildConfig.VERSION_CODE.toLong())
+            val trace = HoldLog.begin(SystemClock.uptimeMillis())!!
+            PortalCardGuard.claim(owner, 5, trace = trace)
+            repeat(2) { assertTrue(PortalCardGuard.active(settings)) }
+            val snapshot = HoldLog.report(app)
+            assertTrue(snapshot.contains("导出时  传送门作用域 未知"))
+            assertTrue(snapshot.contains("上次握手  当前版本"))
+            assertFalse(snapshot.contains("8765432"))
+            assertFalse(snapshot.contains(PORTAL_PACKAGE))
+            assertEquals(1, HoldLog.entries.value.count { it.step == Step.PORTAL_CARD_SKIPPED })
+            assertTrue(trace.number > 0)
+            PortalCardGuard.release(owner)
+            assertFalse(PortalCardGuard.active(settings))
+            assertTrue(HoldLog.entries.value.any { it.step == Step.PORTAL_CARD_ALLOWED })
+            HoldLog.clear()
+            DragShareSettings.defaults().saveLocal(app)
+            PortalCardGuard.active(settings)
+            assertTrue(HoldLog.entries.value.isEmpty())
+        } finally {
+            PortalCardGuard.release(owner)
+            ModuleActivation.activationPreferences(app).edit().clear().apply()
+        }
+    }
+
     @After
     fun stop() {
         DragShareSettings.fromBundle(Bundle()).saveLocal(app)

@@ -31,7 +31,14 @@ internal object HoldLog {
         REGION_IMAGE("已保留图片区域，使用图片菜单"),
         PORTAL_BITMAP("已匹配传送门本次交付的图片，仅用于识图扫码"),
         PORTAL_TEXT("传送门只交付了文件名，没有可识别图片"),
-        PORTAL_NONE("未收到与本次按压匹配的传送门图片"),
+        PORTAL_NONE("未在有效按压期内收到传送门取图回调"),
+        PORTAL_MISMATCH("回调与按压来源、时间或区域不匹配"),
+        PORTAL_REJECTED("回调到达时页面已变化、按压已过期或规则不允许取图"),
+        PORTAL_PENDING("回调已匹配，预览前没有收到可用图片"),
+        PORTAL_UNSUPPORTED("收到回调，未取得可匹配的图片或文字信息"),
+        PORTAL_CARD_SKIPPED("传送门请求挂载浮卡，本次已通知跳过"),
+        PORTAL_CARD_ALLOWED("传送门请求挂载浮卡，当前未接管，已放行"),
+        FILE_ATTACHMENT("附件以文件名控件显示，仅匹配传送门图片"),
         FILE_REGION("页面提供图片文件名，已保留局部画面供识别"),
         FILE_PICK("页面提供图片文件名，没有可用画面，可手动选图识别"),
         FILE_TREE("未能完整读取页面，跳过局部取图"),
@@ -46,11 +53,20 @@ internal object HoldLog {
         DROP("松手时仍命中已选目标"), CANCEL("拖动被取消"),
         WINDOW_GONE("原窗口移除"), OTHER_APP("检测到其他来源的窗口事件"),
         OWN_NOTICE("收到本应用的窗口通知"), FOREIGN_NOTICE("收到来源应用以外的窗口通知"),
+        PORTAL_NOTICE("收到传送门的窗口通知"), OWN_ACTIVITY("本应用页面打开，取消拖动"),
+        PORTAL_OVERLAY("传送门通知对应系统浮层"), PORTAL_CARD("已识别聚焦的传送门主浮卡"),
+        OVERLAY_FOCUS("临时浮层取得焦点，原窗口仍在前台，松手时复核"),
+        SOURCE_PANE("原应用临时窗口活动，原窗口仍有焦点"),
+        PORTAL_FRONT("传送门浮层占用焦点和活动状态，下方仅有原应用窗口"),
+        OTHER_APPLICATION("前台为另一应用窗口"),
+        OTHER_SYSTEM("焦点在未确认的系统浮层"),
+        OTHER_PREVIEW("焦点在未确认的无障碍覆盖层"),
+        OTHER_INPUT("焦点在输入法窗口"),
         WINDOW_UNREADABLE("无法读取当前窗口列表"), FOCUS_LOST("原窗口焦点无法确认，取消拖动"),
         FOCUS_TRANSFER("其他窗口已取得焦点或成为活动应用窗口，取消拖动"),
-        PANE_UNLISTED("通知窗口不在可交互列表，原窗口仍有焦点"),
-        PANE_NO_ID("窗口通知未提供编号，原窗口仍有焦点"),
-        PANE_PASSIVE("原窗口仍有焦点，保留拖动并在松手时复核"),
+        PANE_UNLISTED("通知窗口不在可交互列表，原窗口仍在前台"),
+        PANE_NO_ID("窗口通知未提供编号，原窗口仍在前台"),
+        PANE_PASSIVE("原窗口仍在前台，保留拖动并在松手时复核"),
         FOCUS_BLOCK("松手时无法确认原窗口焦点，已阻止交付"),
         OWN_OVERLAY("已识别本应用预览浮层"), TRANSIENT("已识别临时系统窗口"),
         EARLY_NOTICE("预览前收到其他来源的窗口通知，取消本次长按"),
@@ -193,6 +209,10 @@ internal object HoldLog {
         return buildString {
             appendLine("HyperDragShare ${BuildConfig.VERSION_NAME} · Android API ${Build.VERSION.SDK_INT}")
             appendLine("导出时  系统开关 $switch")
+            if (synchronized(this@HoldLog) { preferences != null }) {
+                appendLine("导出时  ${XposedServiceStatus.describePortal()}")
+                appendLine("传送门上次握手  ${ModuleActivation.lastHandshake(context)}（历史记录）")
+            }
             appendLine("服务连接 ${input.connected} · 输入就绪 ${input.listening} · 收到按下 ${input.receivedDown}")
             if (exit != null) appendLine("上次进程退出  ${DateFormat.format("MM-dd HH:mm:ss", exit.time)}  ${exit.reason}")
             appendLine("仅记录本应用运行期间观察到的状态。请求打开目标不代表对方已收到内容。")

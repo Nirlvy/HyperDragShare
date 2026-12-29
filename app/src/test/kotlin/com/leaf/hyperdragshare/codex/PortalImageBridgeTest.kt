@@ -43,6 +43,54 @@ class PortalImageBridgeTest {
         owner, 1L, "source.app", bounds, PointF(50f, 100f), 10f, now, 2_000L, false,
     ) { true }
 
+    @Test
+    fun verifiedAttachmentAcceptsEitherExactRectButNeverTheRestOfTheMessage() {
+        val row = Rect(10, 65, 370, 145)
+        val data = PortalContentCaptureSource.pick(Result(image), now, true)!!.metadata
+        for (hit in listOf(bounds, row)) {
+            val mutable = Rect(row)
+            PortalImageBridge.begin(
+                owner, 1L, "source.app", bounds, PointF(50f, 100f), 10f, now, 2_000L, false, mutable,
+            ) { true }
+            mutable.set(0, 0, 1080, 470)
+            data.putParcelable("bounds", mutable)
+            assertNull(PortalImageBridge.request(settings, data))
+            data.putParcelable("bounds", hit)
+            data.putParcelable("point", PointF(150f, 100f))
+            assertNull(PortalImageBridge.request(settings, data))
+            data.putParcelable("point", PointF(50f, 100f))
+            assertNotNull(PortalImageBridge.request(settings, data))
+        }
+    }
+
+    @Test
+    fun debugDistinguishesSilenceProbeRejectionTextAndMatchedRequestWithoutPixels() {
+        val debug = DragShareSettings.fromBundle(settings.toBundle().apply {
+            putInt("log_level", DragShareSettings.LOG_LEVEL_DEBUG)
+        })
+        val data = PortalContentCaptureSource.pick(Result(image), now, true)!!.metadata
+        fun result() = PortalImageBridge.finish(owner, 1L)!!.issue
+        open()
+        assertEquals(HoldLog.Step.PORTAL_NONE, result())
+        PortalImageBridge.begin(
+            owner, 1L, "source.app", bounds, PointF(50f, 100f), 10f, now, 2_000L, false,
+        ) { false }
+        assertFalse(PortalImageBridge.waiting(debug))
+        assertEquals(HoldLog.Step.PORTAL_REJECTED, result())
+        open()
+        assertTrue(PortalImageBridge.waiting(debug))
+        assertEquals(HoldLog.Step.PORTAL_UNSUPPORTED, result())
+        open()
+        assertNull(PortalImageBridge.request(debug, Bundle(data).apply { putString("source", "other") }))
+        assertEquals(HoldLog.Step.PORTAL_MISMATCH, result())
+        open()
+        assertNull(PortalImageBridge.request(debug, Bundle(data).apply { putBoolean("image", false) }))
+        assertEquals(HoldLog.Step.PORTAL_TEXT, result())
+        open()
+        assertNotNull(PortalImageBridge.request(debug, data))
+        assertEquals(HoldLog.Step.PORTAL_PENDING, result())
+    }
+
     @After
     fun clean() {
         PortalImageBridge.cancel(owner)

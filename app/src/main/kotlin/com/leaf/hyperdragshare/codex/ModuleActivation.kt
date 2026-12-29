@@ -128,6 +128,16 @@ internal object ModuleActivation {
     fun activationPreferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    // Historical only. This must never override the framework's verdict on live injection.
+    fun lastHandshake(context: Context): String {
+        val version = activationPreferences(context).getLong(KEY_LAST_REPORT_VERSION, -1L)
+        return when {
+            version <= 0 -> "无记录"
+            matchesCurrentBuild(version) -> "当前版本"
+            else -> "其他版本"
+        }
+    }
+
     fun isCurrentBuildInjected(context: Context?): Boolean {
         if (context == null) {
             return false

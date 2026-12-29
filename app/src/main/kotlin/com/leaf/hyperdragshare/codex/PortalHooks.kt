@@ -30,7 +30,7 @@ internal object PortalHooks {
             )
             module.hook(addCard).intercept(Hooker { chain ->
                 val claimed = try {
-                    portalApplication?.let(PortalCardGuard::shouldSkip) == true
+                    host(chain.thisObject)?.let(PortalCardGuard::shouldSkip) == true
                 } catch (_: Throwable) {
                     // The module provider may be unavailable, disabled or from an older build.
                     false
@@ -53,7 +53,7 @@ internal object PortalHooks {
                 val result = chain.proceed()
                 if (result == true) {
                     try {
-                        val app = portalApplication
+                        val app = host(chain.thisObject)
                         val pick = chain.args.firstOrNull()
                         if (app != null && pick != null) PortalContentCaptureSource.accepted(app, pick, observed)
                     } catch (_: Throwable) {
@@ -79,7 +79,7 @@ internal object PortalHooks {
                 val pick = chain.args.firstOrNull()
                 if (pick == null) chain.proceed()
                 else PortalContentCaptureSource.duringImage(
-                    portalApplication, pick, android.os.SystemClock.uptimeMillis(),
+                    host(chain.thisObject), pick, android.os.SystemClock.uptimeMillis(),
                 ) { chain.proceed() }
             })
             module.hook(load).intercept(Hooker { chain ->
@@ -119,6 +119,17 @@ internal object PortalHooks {
         } catch (error: Throwable) {
             DragShareLog.w(TAG, "unable to install service fallback", error)
         }
+    }
+
+    // A warm host can miss both lifecycle callbacks. Use only this service or card instance.
+    private fun host(receiver: Any?): Context? {
+        portalApplication?.let { return it }
+        if (receiver == null) return null
+        val context = receiver as? Context ?: runCatching {
+            PortalReflect.getObjectField(receiver, "mContext") as? Context
+        }.getOrNull()
+        attach(context)
+        return portalApplication
     }
 
     @Synchronized

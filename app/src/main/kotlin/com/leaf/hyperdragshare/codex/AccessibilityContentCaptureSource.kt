@@ -26,17 +26,19 @@ internal class AccessibilityContentCaptureSource(
     private fun canSample(id: Long): Boolean =
         origin?.canSample(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
 
-    fun onWindowChanged(pkg: String?, id: Int) {
+    fun onWindowChanged(pkg: String?, id: Int, eventTime: Long) {
         val held = currentHold() ?: return
+        held.noteWindow(pkg, id)
         if (!held.leftSource(pkg) || held.dropCheck == HoldOrigin.DropCheck.CANCELLED) return
         held.dropCheck = HoldOrigin.DropCheck.VERIFY_FOCUS
-        if (!service.keepAfterNotice(held, id, pkg == service.packageName, diagnostic?.traceFor(held.id))) {
+        if (!service.keepAfterNotice(held, id, pkg, eventTime, diagnostic?.traceFor(held.id))) {
             cancelForWindow(held)
         }
     }
 
     fun onWindowRemoved(id: Int) {
         val held = currentHold() ?: return
+        held.forgetWindow(id)
         if (!held.ownsWindow(id)) return
         diagnostic?.traceFor(held.id)?.note(HoldLog.Step.WINDOW_GONE)
         cancelForWindow(held)
@@ -344,14 +346,14 @@ internal class AccessibilityContentCaptureSource(
         val receive = eligible && FilenameScan.enabled(DragShareSettings.readLocal(service), pkg, content.isImage())
         synchronized(gestureDetector) {
             if (gestureDetector.isCapturing(id)) {
-                PortalCardGuard.claim(cardOwner, id)
+                PortalCardGuard.claim(cardOwner, id, trace = diagnostic?.traceFor(id))
                 if (receive && held?.id == id && pkg != null && bounds != null &&
                     bounds.contains(x.toInt(), y.toInt())
                 ) {
                     PortalImageBridge.begin(
                         cardOwner, id, pkg, bounds, PointF(x, y), 10f * service.resources.displayMetrics.density,
-                        held.downAt, held.duration, content.isImage(),
-                    ) { origin === held && held.matchesScene(service.sceneGeneration) }
+                        held.downAt, held.duration, content.isImage(), file?.portalBounds,
+                    ) { observed -> origin === held && held.permitsPortalPick(service.sceneGeneration, observed) }
                 }
             }
         }
@@ -381,8 +383,8 @@ internal class AccessibilityContentCaptureSource(
                 return
             }
             alternate.recycle()
-        } else if (scan != null && gestureDetector.isCapturing(id)) {
-            diagnostic?.traceFor(id)?.note(if (portal?.sawText == true) HoldLog.Step.PORTAL_TEXT else HoldLog.Step.PORTAL_NONE)
+        } else if (portal != null && gestureDetector.isCapturing(id)) {
+            diagnostic?.traceFor(id)?.note(portal.issue)
         }
         val bitmap = content.bitmap
         if (!tryOcr || bitmap == null) {
@@ -473,7 +475,7 @@ internal class AccessibilityContentCaptureSource(
         }
         synchronized(gestureDetector) {
             if (gestureDetector.isDragging(gestureId) && controller.hasGesture()) {
-                PortalCardGuard.claim(cardOwner, gestureId)
+                PortalCardGuard.claim(cardOwner, gestureId, trace = trace)
             } else PortalCardGuard.release(cardOwner, gestureId)
         }
         diagnostic?.mark(gestureId, when {

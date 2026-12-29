@@ -17,6 +17,29 @@ internal class HoldOrigin(
     enum class DropCheck { NORMAL, VERIFY_FOCUS, CANCELLED }
     var dropCheck = DropCheck.NORMAL
 
+    // Window ids are valid only during this hold. Never infer a window's owner from its type.
+    val hasSourceWindow get() = sourceWindow >= 0
+    var sourcePane = -1
+        private set
+    var previewOverlay = -1
+    var portalOverlay = -1
+    var portalNeedsTitle = false
+
+    fun noteWindow(pkg: String?, windowId: Int) {
+        if (windowId < 0 || ownsWindow(windowId)) return
+        forgetWindow(windowId)
+        if (source != null && source == pkg) sourcePane = windowId
+    }
+
+    fun forgetWindow(windowId: Int) {
+        if (windowId == sourcePane) sourcePane = -1
+        if (windowId == previewOverlay) previewOverlay = -1
+        if (windowId == portalOverlay) {
+            portalOverlay = -1
+            portalNeedsTitle = false
+        }
+    }
+
     fun trackWindow(gesture: Long, windowId: Int) {
         if (gesture == id && source == null && windowId >= 0) sourceWindow = windowId
     }
@@ -24,6 +47,20 @@ internal class HoldOrigin(
     fun ownsWindow(windowId: Int): Boolean = windowId >= 0 && windowId == sourceWindow
 
     fun matchesScene(scene: Long): Boolean = scene == sceneAtDown
+
+    // Only Taplus can finish a pick observed before its own verified overlay. An unrelated
+    // change leaves a gap in this sequence. Neither node sampling nor cropping uses it.
+    @Volatile private var portalScene = sceneAtDown
+    @Volatile private var portalCutoff = Long.MAX_VALUE
+
+    fun retainPortalPick(scene: Long, noticedAt: Long) {
+        if (scene != portalScene + 1) return
+        portalCutoff = minOf(portalCutoff, noticedAt)
+        portalScene = scene
+    }
+
+    fun permitsPortalPick(scene: Long, observed: Long?): Boolean =
+        scene == portalScene && (observed == null || observed <= portalCutoff)
 
     fun canSample(gesture: Long, scene: Long, now: Long): Boolean =
         source == null && withinSampleWindow(gesture, scene, now)

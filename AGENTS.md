@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.18`，`versionCode 103`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.19`，`versionCode 104`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -146,6 +146,7 @@
     仅在原内容已锁定且进入设定时长最后四分之一时允许提前起拖，最多提前 500 毫秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
     已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。
     按窗口类型、编号及焦点区分预览和临时浮层。异包通知后保留的拖动，在焦点变化及松手投递前复核原窗口。
+    传送门系统浮层优先按本次窗口事件编号匹配，不能仅凭系统窗口类型放行。原应用失去焦点和活动状态时，须确认传送门事件对应同屏上层唯一聚焦且活动的系统窗口，下方仅有原应用窗口。
     窗口判定取消后，已排队的松手操作也必须失效。仅中断反馈时保留已确认拖动。服务解绑与销毁必须清理输入。
     丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
     回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
@@ -156,6 +157,7 @@
 
 23. 传送门仅为已锁定的图片和独立图片文件名补充识别用图。须匹配本次回调、来源包、按压时间、触点与边界，
     通过受限 Provider 确认请求和一次性标识。不可复用全局位图、发起联网请求、遍历文件或扩大作用域。
+    独立文件名按钮只可接收本次传送门回调，禁止截取按钮或将匹配区域扩展到整条消息。
     识别专用图片不进入普通分享和保存。高亮识别目标并真实松手前不得暂存这张图。检查
     `PortalImageBridgeTest`、`PortalTransferTest`、`PendingImageDropTest`。
 
@@ -168,7 +170,7 @@
 
 - `DragShareModule.kt`：libxposed API 102 入口，限制注入包名并保证每个进程只安装一次 Hook。
 - `PortalPackage.kt`：唯一的 `PORTAL_PACKAGE` 常量，模块进程与 Hook 侧共用。
-- `PortalHooks.kt` 在 `Instrumentation.callApplicationOnCreate` 后异步上报版本和进程号，以服务创建作为补充入口。在 `BaseFloatView.addToWindow` 检查重复浮卡，观察当前图片回调。
+- `PortalHooks.kt` 在 `Instrumentation.callApplicationOnCreate` 后异步上报版本和进程号，以服务创建作为补充入口。错过初始化时从当前服务或浮卡取得已核对包名的应用上下文。在 `BaseFloatView.addToWindow` 检查重复浮卡，观察当前图片回调。
 - `PortalReflect.kt`：替代 `XposedHelpers` 的最小反射层，沿父类查找字段/方法并按实参形状缓存。
 - `XposedServiceStatus.kt`：唯一持有 libxposed service binder 的类，提供框架标识、模块作用域和
   `getRunningTargets()` 注入结论。

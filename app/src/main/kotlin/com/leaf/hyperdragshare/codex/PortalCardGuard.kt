@@ -11,12 +11,12 @@ internal object PortalCardGuard {
 
     // A source can be recreated with a gesture counter starting at one. Keep only a token,
     // never a Context, pointer coordinates, a package name or the captured content.
-    private data class Claim(val owner: Any, val id: Long, val since: Long)
+    private data class Claim(val owner: Any, val id: Long, val since: Long, val trace: HoldLog.Trace?)
     @Volatile private var current: Claim? = null
 
     @Synchronized
-    fun claim(owner: Any, id: Long, now: Long = SystemClock.elapsedRealtime()) {
-        current = Claim(owner, id, now)
+    fun claim(owner: Any, id: Long, now: Long = SystemClock.elapsedRealtime(), trace: HoldLog.Trace? = null) {
+        current = Claim(owner, id, now, trace)
     }
 
     @Synchronized
@@ -26,9 +26,14 @@ internal object PortalCardGuard {
     }
 
     fun active(settings: DragShareSettings, now: Long = SystemClock.elapsedRealtime()): Boolean {
-        val live = current ?: return false
-        return settings.isAccessibilityCaptureMode() && !settings.isPaused() &&
+        val live = current
+        val skip = live != null && settings.isAccessibilityCaptureMode() && !settings.isPaused() &&
             now - live.since in 0 until MAX_AGE_MS
+        if (settings.debugEnabled) {
+            val decision = if (skip) HoldLog.Step.PORTAL_CARD_SKIPPED else HoldLog.Step.PORTAL_CARD_ALLOWED
+            if (live == null) HoldLog.record(decision) else live.trace?.note(decision)
+        }
+        return skip
     }
 
     fun shouldSkip(context: Context): Boolean =
