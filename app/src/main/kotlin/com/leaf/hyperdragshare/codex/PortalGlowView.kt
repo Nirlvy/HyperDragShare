@@ -19,7 +19,8 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** Full-screen, non-interactive bottom glow used by the portal-style overlay. */
-internal class PortalGlowView(context: Context, private val dark: Boolean, bottomInset: Int) : View(context) {
+internal class PortalGlowView(context: Context, private val palette: OverlayColors, bottomInset: Int) : View(context) {
+    private val ribbonColors = intArrayOf(0xFF76DBFF.toInt(), palette.accent, 0xFF95A8FF.toInt())
     private val density: Float = context.resources.displayMetrics.density
     private val hazePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val radialPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -189,15 +190,15 @@ internal class PortalGlowView(context: Context, private val dark: Boolean, botto
             return
         }
         val contentBottom = max(1f, (height - bottomInset).toFloat())
-        val blue = if (dark) 0xA84F78FF.toInt() else 0x985C8BFF.toInt()
-        val cyan = if (dark) 0xB044DDF1.toInt() else 0xA249E4EE.toInt()
-        val rose = if (dark) 0x8EC868FF.toInt() else 0x7EDB72D7
+        val blue = androidx.core.graphics.ColorUtils.setAlphaComponent(palette.accent, if (palette.dark) 0xA8 else 0x98)
+        val cyan = if (palette.dark) 0xB047B8FF.toInt() else 0xA268D6FF.toInt()
+        val indigo = if (palette.dark) 0x8E647AFF.toInt() else 0x7E95A8FF
         hazeShader = LinearGradient(
             0f,
             contentBottom - dp(300f),
             0f,
             contentBottom,
-            intArrayOf(Color.TRANSPARENT, 0x143F6DFF, blue, cyan),
+            intArrayOf(Color.TRANSPARENT, 0x143482FF, blue, cyan),
             floatArrayOf(0f, 0.43f, 0.78f, 1f),
             Shader.TileMode.CLAMP,
         )
@@ -205,7 +206,7 @@ internal class PortalGlowView(context: Context, private val dark: Boolean, botto
             width / 2f,
             contentBottom + dp(24f),
             max(width * 0.72f, dp(280f)),
-            intArrayOf(0xE4EAFDFF.toInt(), cyan, blue, rose, Color.TRANSPARENT),
+            intArrayOf(0xE4EAFDFF.toInt(), cyan, blue, indigo, Color.TRANSPARENT),
             floatArrayOf(0f, 0.12f, 0.38f, 0.66f, 1f),
             Shader.TileMode.CLAMP,
         )
@@ -216,7 +217,7 @@ internal class PortalGlowView(context: Context, private val dark: Boolean, botto
             0f,
             intArrayOf(
                 Color.TRANSPARENT,
-                rose,
+                indigo,
                 0xFFE8FFFF.toInt(),
                 cyan,
                 blue,
@@ -236,8 +237,7 @@ internal class PortalGlowView(context: Context, private val dark: Boolean, botto
     ) {
         val elapsed = max(0L, SystemClock.uptimeMillis() - animationStartUptime)
         val phase = (elapsed % 2400L) / 2400f
-        val colors = intArrayOf(0xFF67E8F4.toInt(), 0xFF78A4FF.toInt(), 0xFFE178E8.toInt())
-        for (index in colors.indices) {
+        for (index in ribbonColors.indices) {
             val lane = index - 1f
             val sway = sin((phase + index * 0.23f) * Math.PI * 2f).toFloat()
             val startX = width * (0.18f + index * 0.32f) + horizontalShift * 0.5f
@@ -249,7 +249,7 @@ internal class PortalGlowView(context: Context, private val dark: Boolean, botto
                 startX + lane * dp(52f), peakY,
                 startX + dp(150f), contentBottom + dp(3f),
             )
-            ribbonPaint.color = colors[index]
+            ribbonPaint.color = ribbonColors[index]
             ribbonPaint.strokeWidth = dp(1.2f + pull * 1.1f)
             ribbonPaint.alpha = Math.round(150f * strength)
             canvas.drawPath(ribbonPath, ribbonPaint)

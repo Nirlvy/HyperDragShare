@@ -7,9 +7,10 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,24 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -42,14 +25,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 class CustomActionsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,11 +61,9 @@ class CustomActionsActivity : ComponentActivity() {
         val systemBars = if (dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
             else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = systemBars, navigationBarStyle = systemBars)
-        val colors = if (dark) darkColorScheme(primary = Color(0xFF75DABA))
-            else lightColorScheme(primary = Color(0xFF137A5A))
         setContent {
             var rules by remember { mutableStateOf(CustomActions.decode(CustomActions.encoded(this))) }
-            MaterialTheme(colorScheme = colors) {
+            ToolTheme(dark) {
                 CustomActionsScreen(rules, onBack = ::finish) { updated ->
                     CustomActions.save(this, updated)
                     rules = updated
@@ -74,7 +75,6 @@ class CustomActionsActivity : ComponentActivity() {
 
 private const val NEW_RULE = "new"
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CustomActionsScreen(
     rules: List<CustomActions.Rule>,
@@ -83,71 +83,127 @@ private fun CustomActionsScreen(
 ) {
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     val dismissEditor = { editingId = null }
+    val scrollBehavior = MiuixScrollBehavior()
+    val canAdd = rules.size < CustomActions.MAX_RULES
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("自定义文字动作") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+                title = "自定义文字动作",
+                largeTitle = "自定义文字动作",
+                scrollBehavior = scrollBehavior,
+                navigationIcon = { BackNavigationIcon(onClick = onBack) },
                 actions = {
-                    TextButton(onClick = { editingId = NEW_RULE }, enabled = rules.size < CustomActions.MAX_RULES) {
-                        Text("添加")
+                    IconButton(onClick = { editingId = NEW_RULE }, enabled = canAdd) {
+                        Icon(
+                            imageVector = MiuixIcons.Add,
+                            contentDescription = "添加",
+                            tint = if (canAdd) MiuixTheme.colorScheme.onBackground
+                                else MiuixTheme.colorScheme.disabledOnSurface,
+                        )
                     }
                 },
             )
         },
     ) { insets ->
-        Column(Modifier.padding(insets).fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .padding(insets)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
-                "松手选中动作后，会把拖动的文字交给该动作指定的网站。可添加 ${CustomActions.MAX_RULES} 条，每次最多显示前 ${CustomActions.MAX_VISIBLE} 条匹配的动作。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                "将文字拖到动作上并松手，文字就会发送给指定网站。最多添加 ${CustomActions.MAX_RULES} 条动作，每次显示前 ${CustomActions.MAX_VISIBLE} 条匹配的动作。",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
+            if (rules.isEmpty()) {
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(16.dp)) {
+                    Text("还没有文字动作", style = MiuixTheme.textStyles.title4)
+                    Text(
+                        "试试添加「B站搜索」，以后拖动文字就能在哔哩哔哩搜索。",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.body2,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
+                    )
+                    TextButton(
+                        text = "添加文字动作",
+                        onClick = { editingId = NEW_RULE },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
             rules.forEach { rule ->
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                ListItem(
-                    headlineContent = { Text(rule.name) },
-                    supportingContent = {
-                        val match = if (rule.keyword.isEmpty()) "匹配任意文字" else "包含「${rule.keyword}」时匹配"
-                        Text("$match\n${rule.template}", maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = rule.enabled,
-                            onCheckedChange = { enabled ->
-                                onRulesChange(rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it })
-                            },
-                            modifier = Modifier.semantics { contentDescription = "启用 ${rule.name}" },
-                        )
-                    },
-                    modifier = Modifier.clickable(onClickLabel = "编辑 ${rule.name}") { editingId = rule.id },
-                )
+                key(rule.id) {
+                    CustomActionCard(
+                        rule = rule,
+                        onEdit = { editingId = rule.id },
+                        onToggle = { enabled ->
+                            onRulesChange(rules.map { if (it.id == rule.id) it.copy(enabled = enabled) else it })
+                        },
+                    )
+                }
+            }
+        }
+        editingId?.let { id ->
+            val original = rules.firstOrNull { it.id == id }
+            if (original != null || id == NEW_RULE && rules.size < CustomActions.MAX_RULES) {
+                key(id) {
+                    CustomActionEditor(
+                        original = original,
+                        onDismiss = dismissEditor,
+                        onSave = { rule ->
+                            val updated = if (original == null) rules + rule
+                                else rules.map { if (it.id == rule.id) rule else it }
+                            onRulesChange(updated)
+                            dismissEditor()
+                        },
+                        onDelete = {
+                            onRulesChange(rules.filterNot { it.id == id })
+                            dismissEditor()
+                        },
+                    )
+                }
             }
         }
     }
-    editingId?.let { id ->
-        val original = rules.firstOrNull { it.id == id }
-        if (original != null || id == NEW_RULE && rules.size < CustomActions.MAX_RULES) {
-            key(id) {
-                CustomActionEditor(
-                    original = original,
-                    onDismiss = dismissEditor,
-                    onSave = { rule ->
-                        val updated = if (original == null) rules + rule
-                            else rules.map { if (it.id == rule.id) rule else it }
-                        onRulesChange(updated)
-                        dismissEditor()
-                    },
-                    onDelete = {
-                        onRulesChange(rules.filterNot { it.id == id })
-                        dismissEditor()
-                    },
+}
+
+@Composable
+private fun CustomActionCard(rule: CustomActions.Rule, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clickable(onClickLabel = "编辑 ${rule.name}", onClick = onEdit)
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(rule.name, style = MiuixTheme.textStyles.body1)
+                Text(
+                    if (rule.keyword.isEmpty()) "匹配任意文字" else "包含「${rule.keyword}」时匹配",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    rule.template,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.footnote1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            Switch(
+                checked = rule.enabled,
+                onCheckedChange = onToggle,
+                modifier = Modifier.semantics { contentDescription = "启用 ${rule.name}" },
+            )
         }
     }
 }
@@ -171,90 +227,147 @@ private fun CustomActionEditor(
     var showErrors by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val invalid = CustomActions.invalidField(name.trim(), keyword.trim(), template.trim())
+    val fields = remember { CustomActions.InvalidField.entries.associateWith { FocusRequester() } }
     if (confirmDelete) {
-        AlertDialog(
+        OverlayDialog(
+            show = true,
+            title = "删除「${original?.name}」？",
             onDismissRequest = { confirmDelete = false },
-            title = { Text("删除「${original?.name}」？") },
-            confirmButton = { TextButton(onClick = onDelete) { Text("删除", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
-        )
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(text = "取消", onClick = { confirmDelete = false }, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "删除",
+                    onClick = onDelete,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                )
+            }
+        }
         return
     }
 
-    AlertDialog(
+    OverlayDialog(
+        show = true,
+        title = if (original == null) "添加文字动作" else "编辑文字动作",
         onDismissRequest = onDismiss,
-        title = { Text(if (original == null) "添加文字动作" else "编辑文字动作") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 if (original == null) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         customActionPresets.forEach { (presetName, presetTemplate) ->
-                            AssistChip(
+                            TextButton(
+                                text = presetName,
                                 onClick = {
                                     name = presetName
                                     template = presetTemplate
                                 },
-                                label = { Text(presetName) },
+                                minWidth = 0.dp,
+                                minHeight = 40.dp,
+                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                textStyle = MiuixTheme.textStyles.body2,
                             )
                         }
                     }
                 }
-                OutlinedTextField(
+                ActionField(
                     value = name,
                     onValueChange = { name = it.take(CustomActions.MAX_NAME * 2 + 1) },
-                    label = { Text("名称") },
+                    label = "名称",
+                    hint = "请输入 1–${CustomActions.MAX_NAME} 个字符",
                     isError = showErrors && invalid == CustomActions.InvalidField.NAME,
-                    supportingText = { Text("请输入 1–${CustomActions.MAX_NAME} 个字符") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    focus = fields.getValue(CustomActions.InvalidField.NAME),
                 )
-                OutlinedTextField(
+                val invalidKeyword = showErrors && invalid == CustomActions.InvalidField.KEYWORD
+                ActionField(
                     value = keyword,
                     onValueChange = { keyword = it.take(CustomActions.MAX_KEYWORD + 1) },
-                    label = { Text("匹配关键词（可选）") },
-                    isError = showErrors && invalid == CustomActions.InvalidField.KEYWORD,
-                    supportingText = {
-                        Text(if (showErrors && invalid == CustomActions.InvalidField.KEYWORD) {
-                            "请填写 ${CustomActions.MAX_KEYWORD} 字符以内的有效关键词"
-                        } else "不区分大小写，留空匹配任意文字")
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "关键词（可选）",
+                    hint = if (invalidKeyword) "请填写 ${CustomActions.MAX_KEYWORD} 字符以内的有效关键词"
+                        else "不区分大小写，留空匹配任意文字",
+                    isError = invalidKeyword,
+                    focus = fields.getValue(CustomActions.InvalidField.KEYWORD),
                 )
-                OutlinedTextField(
+                val invalidTemplate = showErrors && invalid == CustomActions.InvalidField.TEMPLATE
+                ActionField(
                     value = template,
                     onValueChange = { template = it.take(CustomActions.MAX_TEMPLATE + 1) },
-                    label = { Text("HTTPS 搜索模板") },
-                    isError = showErrors && invalid == CustomActions.InvalidField.TEMPLATE,
-                    supportingText = {
-                        Text(if (showErrors && invalid == CustomActions.InvalidField.TEMPLATE) {
-                            "请输入有效的 HTTPS 地址，在查询参数值中填写一次 ${CustomActions.PLACEHOLDER}"
-                        } else "例如 https://www.bing.com/search?q=${CustomActions.PLACEHOLDER}")
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "HTTPS 搜索模板",
+                    hint = if (invalidTemplate) "请输入有效的 HTTPS 地址，在查询参数值中填写一次 ${CustomActions.PLACEHOLDER}"
+                        else "例如 https://www.bing.com/search?q=${CustomActions.PLACEHOLDER}",
+                    isError = invalidTemplate,
+                    focus = fields.getValue(CustomActions.InvalidField.TEMPLATE),
+                    isUrl = true,
                 )
                 if (original != null) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text("删除动作", color = MaterialTheme.colorScheme.error)
-                    }
+                    TextButton(
+                        text = "删除动作",
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                showErrors = true
-                if (invalid == null) {
-                    onSave(CustomActions.Rule(
-                        id = original?.id ?: UUID.randomUUID().toString(),
-                        name = name.trim(),
-                        keyword = keyword.trim(),
-                        template = template.trim(),
-                        enabled = original?.enabled ?: true,
-                    ))
-                }
-            }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "保存",
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        showErrors = true
+                        if (invalid == null) {
+                            onSave(CustomActions.Rule(
+                                id = original?.id ?: UUID.randomUUID().toString(),
+                                name = name.trim(),
+                                keyword = keyword.trim(),
+                                template = template.trim(),
+                                enabled = original?.enabled ?: true,
+                            ))
+                        } else {
+                            fields.getValue(invalid).requestFocus()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    hint: String,
+    isError: Boolean,
+    focus: FocusRequester,
+    isUrl: Boolean = false,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = label,
+            colors = if (isError) TextFieldDefaults.textFieldColors(borderColor = MiuixTheme.colorScheme.error)
+                else TextFieldDefaults.textFieldColors(),
+            singleLine = !isUrl,
+            maxLines = if (isUrl) 4 else 1,
+            keyboardOptions = if (isUrl) KeyboardOptions(keyboardType = KeyboardType.Uri) else KeyboardOptions.Default,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { if (isError) error(hint) },
+        )
+        Text(
+            text = hint,
+            color = if (isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            style = MiuixTheme.textStyles.footnote1,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
 }

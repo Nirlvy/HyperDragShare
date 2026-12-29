@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
@@ -46,19 +45,14 @@ internal class CircleMenuOverlayView(
     private val screenHeight: Int,
     private val topInset: Int,
     private val bottomInset: Int,
-    dark: Boolean,
-    private val accentColor: Int,
-    private val textColor: Int,
-    private val selectedColor: Int,
-    private val selectedStrokeColor: Int,
+    private val palette: OverlayColors,
     iconOpacityPercent: Int,
 ) : FrameLayout(context) {
 
     private val containerSize: Int
     private val itemSize: Int
     private val radius: Float
-    private val panelColor: Int = if (dark) 0xE91E242B.toInt() else 0xE9F7FAFC.toInt()
-    private val panelStrokeColor: Int = if (dark) 0x665E6D78 else 0x553E5662
+    private val accentColor = palette.accent
     private val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -92,7 +86,7 @@ internal class CircleMenuOverlayView(
         containerSize = min(dp(CONTAINER_SIZE_DP), maximumContainer)
         itemSize = min(dp(ITEM_SIZE_DP), max(1, containerSize / 4))
         radius = min(dp(RADIUS_DP).toFloat(), containerSize * 0.38f)
-        scrimPaint.color = if (dark) 0x16000000 else 0x0C0B1820
+        scrimPaint.color = if (palette.dark) 0x16000000 else 0x0C000000
         setWillNotDraw(false)
         clipChildren = false
         clipToPadding = false
@@ -140,7 +134,7 @@ internal class CircleMenuOverlayView(
         if (targets.isEmpty()) {
             val empty = TextView(context)
             empty.text = "没有可用的分享应用"
-            empty.setTextColor(textColor)
+            empty.setTextColor(palette.secondaryText)
             empty.textSize = 13f
             empty.gravity = Gravity.CENTER
             val params = FrameLayout.LayoutParams(dp(180), dp(48))
@@ -168,7 +162,7 @@ internal class CircleMenuOverlayView(
         item.orientation = LinearLayout.VERTICAL
         item.gravity = Gravity.CENTER_HORIZONTAL
         item.setPadding(dp(4), dp(4), dp(4), dp(2))
-        item.background = itemBackground(target, false)
+        item.background = itemBackground(false)
 
         val icon = ImageView(context)
         icon.setImageDrawable(iconFor(target))
@@ -178,7 +172,7 @@ internal class CircleMenuOverlayView(
 
         val label = TextView(context)
         label.text = target.label
-        label.setTextColor(textColor)
+        label.setTextColor(palette.primaryText)
         label.textSize = 11f
         label.gravity = Gravity.CENTER
         label.maxLines = 1
@@ -425,7 +419,7 @@ internal class CircleMenuOverlayView(
             val slot = itemViews[index]
             val item = itemContent(slot)
             val selected = index == selectedIndex
-            item.background = itemBackground(slot.tag as ShareTarget?, selected)
+            item.background = itemBackground(selected)
             item.animate().cancel()
             item.animate().scaleX(if (selected) 1.12f else 1f)
                 .scaleY(if (selected) 1.12f else 1f)
@@ -488,13 +482,13 @@ internal class CircleMenuOverlayView(
         canvas.save()
         canvas.scale(scale, scale, centerX, centerY)
         panelPaint.style = Paint.Style.FILL
-        panelPaint.color = panelColor
-        panelPaint.setShadowLayer(dp(18).toFloat(), 0f, dp(5).toFloat(), 0x66000000)
+        panelPaint.color = palette.floatingPanel
+        panelPaint.setShadowLayer(dp(18).toFloat(), 0f, dp(5).toFloat(), 0x33000000)
         canvas.drawCircle(centerX, centerY, panelDepth(), panelPaint)
         panelPaint.clearShadowLayer()
         panelPaint.style = Paint.Style.STROKE
         panelPaint.strokeWidth = dp(1).toFloat()
-        panelPaint.color = panelStrokeColor
+        panelPaint.color = palette.panelOutline
         canvas.drawCircle(centerX, centerY, panelDepth(), panelPaint)
 
         arcPaint.style = Paint.Style.STROKE
@@ -615,15 +609,8 @@ internal class CircleMenuOverlayView(
         edge == CircleMenuGeometry.EDGE_LEFT || edge == CircleMenuGeometry.EDGE_RIGHT
 
     @Suppress("UNUSED_PARAMETER")
-    private fun itemBackground(target: ShareTarget?, selected: Boolean): GradientDrawable {
-        val drawable = GradientDrawable()
-        drawable.setColor(if (selected) selectedColor else Color.TRANSPARENT)
-        drawable.cornerRadius = itemSize / 2f
-        if (selected) {
-            drawable.setStroke(dp(1), selectedStrokeColor)
-        }
-        return drawable
-    }
+    private fun itemBackground(selected: Boolean): GradientDrawable =
+        palette.itemBackground(selected, resources.displayMetrics.density)
 
     private fun iconFor(target: ShareTarget): Drawable? =
         ShareTargetRepository.iconForDisplay(target)

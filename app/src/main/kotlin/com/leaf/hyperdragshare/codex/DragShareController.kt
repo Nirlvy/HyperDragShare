@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Insets
 import android.graphics.Outline
 import android.graphics.PixelFormat
@@ -252,7 +251,7 @@ internal class DragShareController(
 
     private var session: Session? = null
     private var settings: DragShareSettings = DragShareSettings.defaults()
-    private var palette: OverlayColors = OverlayColors.light()
+    private var palette = OverlayColors.forMode(DragShareSettings.COLOR_LIGHT)
 
     constructor(context: Context) : this(context, OverlayWindowPolicy.portal())
 
@@ -501,7 +500,7 @@ internal class DragShareController(
         nearHandSide = DragShareSettings.SIMPLE_MENU_POSITION_RIGHT
         nearHandSideLocked = false
         simpleMenuPosition = effectiveSimpleMenuPosition()
-        palette = OverlayColors.from(settings)
+        palette = OverlayColors.forMode(settings.colorMode)
         stopEdgeScroll()
         backgroundTouchBlocker.stop()
         discardPendingLaunch()
@@ -796,7 +795,7 @@ internal class DragShareController(
         standardPreviewView.elevation = dp(if (compactStyle) 6 else 8).toFloat()
         standardPreviewView.background = roundDrawable(
             palette.previewBackground,
-            if (compactStyle) 12 else 8,
+            16,
         )
 
         if (compactStyle) {
@@ -885,7 +884,7 @@ internal class DragShareController(
         }
         glowView = PortalGlowView(
             context,
-            settings.colorMode == DragShareSettings.COLOR_DARK,
+            palette,
             bottomInset,
         )
         glowParams = overlayParams(screenWidth, screenHeight, "DragShare portal glow")
@@ -980,11 +979,7 @@ internal class DragShareController(
                 screenHeight,
                 topInset,
                 bottomInset,
-                settings.colorMode == DragShareSettings.COLOR_DARK,
-                palette.accent,
-                palette.primaryText,
-                palette.selectedItemBackground,
-                palette.selectedItemBorder,
+                palette,
                 settings.iconOpacityPercent,
             )
             circleMenuView = circle
@@ -1009,7 +1004,7 @@ internal class DragShareController(
         val verticalPadding = dp(if (portalStyle) 4 else 4)
         val bottomPadding = dp(if (portalStyle) 2 else 4)
         if (portalStyle) {
-            linearMenuView.background = roundDrawable(Color.TRANSPARENT, 0)
+            linearMenuView.background = roundDrawable(palette.floatingPanel, 24)
         } else {
             addSimpleMenuBackground()
         }
@@ -1135,7 +1130,7 @@ internal class DragShareController(
                     dp(if (portalStyle) 2 else 3),
                 )
                 item.tag = target
-                item.background = itemBackground(target, false)
+                item.background = itemBackground(false)
 
                 val icon = ImageView(context)
                 icon.setImageDrawable(iconForTarget(target))
@@ -1151,18 +1146,6 @@ internal class DragShareController(
                 label.maxLines = 1
                 label.ellipsize = android.text.TextUtils.TruncateAt.END
                 label.alpha = settings.iconOpacityPercent / 100f
-                if (portalStyle) {
-                    label.setShadowLayer(
-                        dpFloat(2f),
-                        0f,
-                        dpFloat(1f),
-                        if (settings.colorMode == DragShareSettings.COLOR_DARK) {
-                            0xCC000000.toInt()
-                        } else {
-                            0x66000000
-                        },
-                    )
-                }
                 item.addView(
                     label,
                     if (viewport.compactSide) LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -1866,10 +1849,7 @@ internal class DragShareController(
                 item.scaleX = scale
                 item.scaleY = scale
                 if (selectionChanged) {
-                    item.background = itemBackground(
-                        item.tag as? ShareTarget,
-                        item.tag === selectedTarget,
-                    )
+                    item.background = itemBackground(item.tag === selectedTarget)
                 }
             }
             return
@@ -1879,7 +1859,7 @@ internal class DragShareController(
         }
         for (item in menuItems) {
             val selected = item.tag === selectedTarget
-            item.background = itemBackground(item.tag as? ShareTarget, selected)
+            item.background = itemBackground(selected)
             item.animate().scaleX(if (selected) 1.04f else 1f)
                 .scaleY(if (selected) 1.04f else 1f).setDuration(80L).start()
         }
@@ -2249,11 +2229,7 @@ internal class DragShareController(
             return
         }
         try {
-            val intent = TextSegmentationActivity.createIntent(
-                text,
-                Math.round(lastX),
-                Math.round(lastY),
-            )
+            val intent = TextSegmentationActivity.createIntent(text)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
             trace?.note(Step.OPEN_REQUESTED)
@@ -2792,19 +2768,8 @@ internal class DragShareController(
         }
     }
 
-    private fun itemBackground(target: ShareTarget?, selected: Boolean): GradientDrawable {
-        if (!selected) {
-            return roundDrawable(Color.TRANSPARENT, if (isPortalStyle()) 28 else 8)
-        }
-        val drawable = roundDrawable(
-            palette.selectedItemBackground,
-            if (isPortalStyle()) 28 else 8,
-        )
-        if (isPortalStyle()) {
-            drawable.setStroke(dp(1), palette.selectedItemBorder)
-        }
-        return drawable
-    }
+    private fun itemBackground(selected: Boolean): GradientDrawable =
+        palette.itemBackground(selected, context.resources.displayMetrics.density)
 
     private fun iconForTarget(target: ShareTarget): Drawable? =
         ShareTargetRepository.iconForDisplay(target)
@@ -2863,86 +2828,6 @@ internal class DragShareController(
         var cancelled: Boolean = false
     }
 
-    private class OverlayColors private constructor(
-        val previewBackground: Int,
-        val menuBackground: Int,
-        val primaryText: Int,
-        val secondaryText: Int,
-        val selectedItemBackground: Int,
-        val selectedItemBorder: Int,
-        val accent: Int,
-    ) {
-        companion object {
-            fun light(): OverlayColors = OverlayColors(
-                0xF7FFFFFF.toInt(),
-                0xF4F8FAF9.toInt(),
-                0xFF17201D.toInt(),
-                0xFF55615C.toInt(),
-                0x26137A5A,
-                0x00000000,
-                0xFF137A5A.toInt(),
-            )
-
-            fun from(settings: DragShareSettings?): OverlayColors {
-                if (settings != null && settings.uiStyle == DragShareSettings.STYLE_CIRCLE) {
-                    if (settings.colorMode == DragShareSettings.COLOR_DARK) {
-                        return OverlayColors(
-                            0xF72A2D32.toInt(),
-                            0xE91E242B.toInt(),
-                            0xFFF3F5F4.toInt(),
-                            0xFFB7BFBB.toInt(),
-                            0x4C4C9DFF,
-                            0xAA7AC9FF.toInt(),
-                            0xFF65C6E8.toInt(),
-                        )
-                    }
-                    return OverlayColors(
-                        0xFCFFFFFF.toInt(),
-                        0xE9F7FAFC.toInt(),
-                        0xFF17201D.toInt(),
-                        0xFF65716B.toInt(),
-                        0x3A5DABE8,
-                        0xAA438CB6.toInt(),
-                        0xFF2E9EB7.toInt(),
-                    )
-                }
-                if (settings != null && settings.uiStyle == DragShareSettings.STYLE_PORTAL) {
-                    if (settings.colorMode == DragShareSettings.COLOR_DARK) {
-                        return OverlayColors(
-                            0xF72A2D32.toInt(),
-                            0x003A3E43,
-                            0xFFF3F5F4.toInt(),
-                            0xFFB7BFBB.toInt(),
-                            0x384F8BFF,
-                            0x887AC9FF.toInt(),
-                            0xFF71DDEB.toInt(),
-                        )
-                    }
-                    return OverlayColors(
-                        0xFCFFFFFF.toInt(),
-                        0x00FFFFFF,
-                        0xFF17201D.toInt(),
-                        0xFF65716B.toInt(),
-                        0x306F9DFF,
-                        0x8074B8FF.toInt(),
-                        0xFF2CA9BD.toInt(),
-                    )
-                }
-                if (settings != null && settings.colorMode == DragShareSettings.COLOR_DARK) {
-                    return OverlayColors(
-                        0xF725272A.toInt(),
-                        0xF42F3135.toInt(),
-                        0xFFF3F5F4.toInt(),
-                        0xFFB7BFBB.toInt(),
-                        0x3358B995,
-                        0x6658B995,
-                        0xFF58B995.toInt(),
-                    )
-                }
-                return light()
-            }
-        }
-    }
     companion object {
         private const val TAG = "DragShare/UI"
         private const val PENDING_LAUNCH_TIMEOUT_MS = 8_000L

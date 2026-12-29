@@ -20,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,26 +31,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CollectionsBookmark
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,9 +45,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +65,27 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Delete
+import top.yukonga.miuix.kmp.icon.extended.Image
+import top.yukonga.miuix.kmp.icon.extended.More
+import top.yukonga.miuix.kmp.icon.extended.Notes
+import top.yukonga.miuix.kmp.icon.extended.Pin
+import top.yukonga.miuix.kmp.menu.OverlayIconDropdownMenu
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 class ShelfActivity : ComponentActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -105,15 +112,7 @@ class ShelfActivity : ComponentActivity() {
                     refresh()
                 }
             }
-            MaterialTheme(
-                colorScheme = if (dark) darkColorScheme(
-                    primary = Color(0xFF79D6B2),
-                    secondaryContainer = Color(0xFF233C34),
-                ) else lightColorScheme(
-                    primary = Color(0xFF137A5A),
-                    secondaryContainer = Color(0xFFDCEFE6),
-                ),
-            ) {
+            ToolTheme(dark) {
                 ShelfScreen(
                     entries = entries,
                     busy = busy > 0,
@@ -324,7 +323,6 @@ private fun decodeShelfBitmap(file: File, maxSide: Int): Bitmap? {
     return BitmapFactory.decodeFile(file.path, options)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShelfScreen(
     entries: List<ShelfItem>?,
@@ -342,124 +340,128 @@ private fun ShelfScreen(
 ) {
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val scrollBehavior = MiuixScrollBehavior()
+    val canClear = !busy && entries?.any { !it.pinned } == true
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("暂存区") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
+                title = "暂存区",
+                largeTitle = "暂存区",
+                scrollBehavior = scrollBehavior,
+                navigationIcon = { BackNavigationIcon(onClick = onBack) },
                 actions = {
-                    TextButton(
-                        enabled = !busy && entries?.any { !it.pinned } == true,
-                        onClick = { confirmClear = true },
-                    ) { Text("清空未置顶") }
+                    IconButton(enabled = canClear, onClick = { confirmClear = true }) {
+                        Icon(
+                            imageVector = MiuixIcons.Delete,
+                            contentDescription = "清空未置顶",
+                            tint = if (canClear) MiuixTheme.colorScheme.onBackground
+                                else MiuixTheme.colorScheme.disabledOnSurface,
+                        )
+                    }
                 },
             )
         },
     ) { insets ->
-        when {
-            entries == null && loadFailed -> {
-                Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("暂存区读取失败")
-                        TextButton(enabled = !busy, onClick = onReload) { Text("重试") }
-                    }
-                }
-            }
-            entries == null -> {
-                Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
-            entries.isEmpty() -> {
-                Box(Modifier.fillMaxSize().padding(insets).padding(horizontal = 28.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.CollectionsBookmark,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp),
+        val body = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection)
+        if (entries.isNullOrEmpty()) {
+            Column(
+                modifier = body.padding(insets).verticalScroll(rememberScrollState()).padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+                when {
+                    entries == null && loadFailed -> {
+                        Text("暂存区读取失败", style = MiuixTheme.textStyles.title3)
+                        TextButton(
+                            text = "重试",
+                            enabled = !busy,
+                            onClick = onReload,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
                         )
-                        Text("暂存区还没有内容", style = MaterialTheme.typography.titleLarge)
+                    }
+                    entries == null -> CircularProgressIndicator()
+                    else -> {
+                        val context = LocalContext.current
+                        val icon = remember(context) { ActionIcon.SHELF.drawable(context).bitmap.asImageBitmap() }
+                        Image(icon, contentDescription = null, modifier = Modifier.size(56.dp))
+                        Text("暂存区还没有内容", style = MiuixTheme.textStyles.title3, textAlign = TextAlign.Center)
                         Text(
                             "把文字或图片拖到分享菜单的「存入暂存区」，就可以稍后在这里使用。",
                             textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            style = MiuixTheme.textStyles.body2,
                         )
                     }
                 }
             }
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(insets),
-                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    item {
-                        Text(
-                            "未置顶的内容保留 7 天",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                    items(entries, key = { it.id }) { item ->
-                        ShelfCard(
-                            item = item,
-                            file = if (item.content is ShelfContent.Image) imageFile(item) else null,
-                            enabled = !busy,
-                            onPin = { onPin(item) },
-                            onDelete = { deleteId = item.id },
-                            onCopy = { onCopy(item) },
-                            onShare = { onShare(item) },
-                            onScan = onScan?.let { open -> { open(item) } },
-                        )
-                    }
+        } else {
+            LazyColumn(
+                modifier = body.padding(horizontal = 12.dp),
+                contentPadding = insets,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    Text(
+                        "未置顶的内容保留 7 天",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.footnote1,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                items(entries, key = { it.id }) { item ->
+                    ShelfCard(
+                        item = item,
+                        file = if (item.content is ShelfContent.Image) imageFile(item) else null,
+                        enabled = !busy,
+                        onPin = { onPin(item) },
+                        onDelete = { deleteId = item.id },
+                        onCopy = { onCopy(item) },
+                        onShare = { onShare(item) },
+                        onScan = onScan?.let { open -> { open(item) } },
+                    )
                 }
             }
         }
-    }
 
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("清空未置顶内容？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmClear = false
-                        onClear()
-                    },
-                ) { Text("清空") }
-            },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
-        )
-    }
+        if (confirmClear) {
+            ShelfConfirmation(
+                title = "清空未置顶内容？",
+                action = "清空",
+                onCancel = { confirmClear = false },
+                onConfirm = {
+                    confirmClear = false
+                    onClear()
+                },
+            )
+        }
 
-    val itemToDelete = entries?.firstOrNull { it.id == deleteId }
-    if (itemToDelete != null) {
-        AlertDialog(
-            onDismissRequest = { deleteId = null },
-            title = { Text("删除这条暂存内容？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteId = null
-                        onDelete(itemToDelete)
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = { TextButton(onClick = { deleteId = null }) { Text("取消") } },
-        )
+        val itemToDelete = entries?.firstOrNull { it.id == deleteId }
+        if (itemToDelete != null) {
+            ShelfConfirmation(
+                title = "删除这条暂存内容？",
+                action = "删除",
+                onCancel = { deleteId = null },
+                onConfirm = {
+                    deleteId = null
+                    onDelete(itemToDelete)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShelfConfirmation(title: String, action: String, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    OverlayDialog(show = true, title = title, onDismissRequest = onCancel) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(text = "取消", onClick = onCancel, modifier = Modifier.weight(1f))
+            TextButton(
+                text = action,
+                onClick = onConfirm,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+            )
+        }
     }
 }
 
@@ -474,67 +476,79 @@ private fun ShelfCard(
     onShare: () -> Unit,
     onScan: (() -> Unit)?,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
     val isImage = item.content is ShelfContent.Image
+    val labelColor = if (item.pinned) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (item.pinned) MaterialTheme.colorScheme.secondaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+        insideMargin = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    (if (isImage) "图片" else "文字") + if (item.pinned) " · 已置顶" else "",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Box {
-                    IconButton(onClick = { menuOpen = true }, enabled = enabled) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "管理这条内容")
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (item.pinned) "取消置顶" else "置顶") },
-                            onClick = {
-                                menuOpen = false
-                                onPin()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除") },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            },
-                        )
-                    }
-                }
-            }
-            val content = item.content
-            if (content is ShelfContent.Text) {
-                Text(
-                    content.value,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            } else if (file != null) {
-                ShelfImage(file)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+                imageVector = when {
+                    item.pinned -> MiuixIcons.Pin
+                    isImage -> MiuixIcons.Image
+                    else -> MiuixIcons.Notes
+                },
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = labelColor,
+            )
+            Text(
+                (if (isImage) "图片" else "文字") + if (item.pinned) " · 已置顶" else "",
+                style = MiuixTheme.textStyles.footnote1,
+                color = labelColor,
+                modifier = Modifier.weight(1f),
+            )
+            OverlayIconDropdownMenu(
+                enabled = enabled,
+                entry = DropdownEntry(
+                    items = listOf(
+                        DropdownItem(text = if (item.pinned) "取消置顶" else "置顶", onClick = onPin),
+                        DropdownItem(text = "删除", onClick = onDelete),
+                    ),
+                ),
             ) {
-                if (isImage && onScan != null) {
-                    TextButton(enabled = enabled, onClick = onScan) { Text("识图扫码") }
-                } else if (!isImage) {
-                    TextButton(enabled = enabled, onClick = onCopy) { Text("复制") }
-                }
-                TextButton(enabled = enabled, onClick = onShare) { Text("分享") }
+                Icon(
+                    imageVector = MiuixIcons.More,
+                    contentDescription = "管理这条内容",
+                    tint = if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.disabledOnSurface,
+                )
             }
+        }
+        val content = item.content
+        if (content is ShelfContent.Text) {
+            Text(
+                content.value,
+                style = MiuixTheme.textStyles.body1,
+                maxLines = 8,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else if (file != null) {
+            ShelfImage(file)
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val secondary = if (isImage) onScan else onCopy
+            if (secondary != null) {
+                TextButton(
+                    text = if (isImage) "识图扫码" else "复制",
+                    enabled = enabled,
+                    onClick = secondary,
+                    modifier = Modifier.weight(1f),
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                )
+            }
+            TextButton(
+                text = "分享",
+                enabled = enabled,
+                onClick = onShare,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+            )
         }
     }
 }
@@ -549,7 +563,7 @@ private fun ShelfImage(file: File) {
         Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = "暂存图片",
-            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(12.dp)),
             contentScale = ContentScale.Fit,
         )
     } else {
@@ -559,7 +573,8 @@ private fun ShelfImage(file: File) {
         ) {
             Text(
                 if (preview == null) "正在读取图片…" else "图片暂不可预览",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
     }

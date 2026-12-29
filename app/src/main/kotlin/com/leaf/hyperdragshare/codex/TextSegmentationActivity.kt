@@ -1,455 +1,228 @@
 package com.leaf.hyperdragshare.codex
 
 import android.app.SearchManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
-import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
-import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DocumentScanner
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Search
+import top.yukonga.miuix.kmp.icon.extended.Share
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/**
- * DragShare's text-only BigBang surface. The selectable word-chip implementation is retained
- * from the reference project; Compose only supplies its floating overlay shell.
- */
 class TextSegmentationActivity : ComponentActivity() {
-    private var boomChipPage: BoomChipPage? = null
-    private lateinit var legacyContentView: View
-    private var launchTouchX by mutableIntStateOf(-1)
-    private var launchTouchY by mutableIntStateOf(-1)
-    private var currentText = ""
-    private var currentSegment: IntArray? = null
-    private var animatedDismissRequester: (() -> Unit)? = null
+    private var request by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = AndroidColor.TRANSPARENT
-        window.navigationBarColor = AndroidColor.TRANSPARENT
-        updateLaunchPosition()
-
-        legacyContentView = layoutInflater.inflate(R.layout.boom_activity_layout, null, false)
-        legacyContentView.findViewById<View>(R.id.boom_page).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            BoomAnimator.makeFadeIn(this, BoomAnimator.BOOM_DURATION)
-        }
-        boomChipPage = BoomChipPage(this, legacyContentView, false).also { page ->
-            page.restoreSelectedState(savedInstanceState?.getSerializable(SELECTED_STATE))
-        }
-
+        setRecentsScreenshotEnabled(false)
+        enableEdgeToEdge()
+        request = savedInstanceState?.getInt("request") ?: 0
+        val dark = DragShareSettings.readLocal(this).colorMode == DragShareSettings.COLOR_DARK
         setContent {
-            BigBangOverlayContent(
-                contentView = legacyContentView,
-                touchX = launchTouchX,
-                touchY = launchTouchY,
-                onDismissRequesterChanged = { animatedDismissRequester = it },
-                onDismissRequest = { shouldDismissPage() },
-                onDismissFinished = { finish() },
-                onEditMode = { showUnsupportedAction() },
-                onSelectAll = { selectAll() },
-                onShareAll = { shareAll() },
-                onMore = { showUnsupportedAction() },
-            )
-        }
-
-        val savedText = savedInstanceState?.getString(SAVED_TEXT)
-        val savedSegment = savedInstanceState?.getIntArray(SAVED_SEGMENT)
-        if (savedText != null && savedSegment != null) {
-            handleSegmentResult(savedText, savedSegment, fromSavedState = true)
-        } else {
-            reinitializeFromIntent()
+            ToolTheme(dark) {
+                key(request) {
+                    val input = remember {
+                        intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                    }
+                    if (input.isNullOrBlank()) {
+                        LaunchedEffect(Unit) { finish() }
+                    } else {
+                        var loading by remember { mutableStateOf(true) }
+                        var result by remember { mutableStateOf<WordSelection?>(null) }
+                        // Replacing this intent cancels publication of any previous worker result.
+                        LaunchedEffect(input) {
+                            result = withContext(Dispatchers.Default) {
+                                try {
+                                    TextSegmenter.get(applicationContext).segment(input)
+                                        ?.let { WordSelection(input, it) }
+                                } catch (failure: Exception) {
+                                    DragShareLog.w("DragShare/Words", "local segmentation failed", failure)
+                                    null
+                                } catch (failure: LinkageError) {
+                                    DragShareLog.w("DragShare/Words", "segmenter unavailable", failure)
+                                    null
+                                }
+                            }
+                            loading = false
+                        }
+                        WordSheet(result, loading, ::perform, ::finish)
+                    }
+                }
+            }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        reinitializeFromIntent()
-    }
-
-    override fun finish() {
-        super.finish()
-        overridePendingTransition(0, 0)
-    }
-
-    fun requestAnimatedDismissFromLegacy() {
-        animatedDismissRequester?.invoke() ?: finish()
-    }
-
-    /** Called by the imported selection toolbar. */
-    fun openSearch(text: String, type: Int) {
-        if (text.isBlank()) {
-            return
-        }
-        val query = if (type == BoomActionHandler.SEARCH_DICTIONARY) "$text 词典" else text
-        try {
-            startActivity(
-                Intent(Intent.ACTION_WEB_SEARCH)
-                    .putExtra(SearchManager.QUERY, query),
-            )
-        } catch (_: Throwable) {
-            try {
-                val uri = Uri.Builder()
-                    .scheme("https")
-                    .authority("www.google.com")
-                    .appendPath("search")
-                    .appendQueryParameter("q", query)
-                    .build()
-                startActivity(Intent(Intent.ACTION_VIEW, uri))
-            } catch (_: Throwable) {
-                Toast.makeText(this, "无法打开搜索", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun updateLaunchPosition() {
-        launchTouchX = intent.getIntExtra(EXTRA_TOUCH_X, -1)
-        launchTouchY = intent.getIntExtra(EXTRA_TOUCH_Y, -1)
-    }
-
-    private fun reinitializeFromIntent() {
-        val inputText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
-            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-        if (inputText.isNullOrBlank()) {
-            finish()
-            return
-        }
-        updateLaunchPosition()
-        currentText = ""
-        currentSegment = null
-        boomChipPage?.prepareForReinit()
-        segmentLocally(inputText)
-    }
-
-    private fun segmentLocally(text: String) {
-        Thread({
-            try {
-                val result = TextSegmenter.get(this).segment(text)
-                runOnUiThread {
-                    if (!isFinishing) {
-                        handleSegmentResult(text, result)
-                    }
-                }
-            } catch (error: Throwable) {
-                DragShareLog.w(TAG, "local text segmentation failed", error)
-                runOnUiThread {
-                    if (!isFinishing) {
-                        Toast.makeText(this, R.string.a_msg_no_words, Toast.LENGTH_SHORT).show()
-                        finish()
-                    }
-                }
-            }
-        }, "drag-share-segmenter").start()
-    }
-
-    private fun handleSegmentResult(
-        text: String,
-        result: IntArray?,
-        fromSavedState: Boolean = false,
-    ) {
-        if (result == null || result.isEmpty()) {
-            Toast.makeText(this, R.string.a_msg_no_words, Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        if (boomChipPage?.initWords(result, text, -1, launchTouchX, launchTouchY) != true) {
-            Toast.makeText(this, R.string.a_msg_no_words, Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-        currentText = text
-        currentSegment = result
-        if (fromSavedState) {
-            // The chip core restores the serialised selection during its first layout pass.
-        }
-    }
-
-    private fun shouldDismissPage(): Boolean = boomChipPage?.handleClick() != true
-
-    private fun selectAll() {
-        boomChipPage?.selectAll()
-    }
-
-    private fun shareAll() {
-        val shareText = boomChipPage?.originalText ?: return
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, shareText)
-        }
-        startActivity(Intent.createChooser(send, null).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
-        })
-    }
-
-    private fun showUnsupportedAction() {
-        Toast.makeText(this, R.string.bigbang_action_placeholder, Toast.LENGTH_SHORT).show()
+        request++
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        boomChipPage?.captureSelectedState()?.let { outState.putSerializable(SELECTED_STATE, it) }
-        currentSegment?.let {
-            outState.putString(SAVED_TEXT, currentText)
-            outState.putIntArray(SAVED_SEGMENT, it)
-        }
+        outState.putInt("request", request)
         super.onSaveInstanceState(outState)
     }
 
-    companion object {
-        val DBG = true
-
-        private const val TAG = "DragShare/BigBang"
-        private const val EXTRA_TOUCH_X = "dragshare_boom_touch_x"
-        private const val EXTRA_TOUCH_Y = "dragshare_boom_touch_y"
-        private const val SELECTED_STATE = "selected_state"
-        private const val SAVED_TEXT = "saved_text"
-        private const val SAVED_SEGMENT = "saved_segment"
-
-        fun createIntent(text: String): Intent = createIntent(text, -1, -1)
-
-        fun createIntent(text: String, touchX: Int, touchY: Int): Intent {
-            return Intent(Intent.ACTION_SEND).apply {
-                component = ComponentName(
-                    BuildConfig.APPLICATION_ID,
-                    TextSegmentationActivity::class.java.name,
-                )
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, text)
-                putExtra(EXTRA_TOUCH_X, touchX)
-                putExtra(EXTRA_TOUCH_Y, touchY)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-                addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+    private fun perform(action: WordAction, value: String) {
+        if (value.isBlank()) return
+        when (action) {
+            WordAction.COPY -> {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, value))
+                Toast.makeText(this, R.string.copy_tips, Toast.LENGTH_SHORT).show()
+                finish()
             }
+            WordAction.SHARE -> {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, value)
+                }
+                try {
+                    startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY))
+                } catch (_: RuntimeException) {
+                    Toast.makeText(this, "无法打开分享", Toast.LENGTH_SHORT).show()
+                }
+            }
+            WordAction.SEARCH, WordAction.DICTIONARY -> {
+                val query = if (action == WordAction.DICTIONARY) "$value 词典" else value
+                try {
+                    startActivity(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, query))
+                } catch (_: RuntimeException) {
+                    val uri = Uri.Builder().scheme("https").authority("www.google.com")
+                        .appendPath("search").appendQueryParameter("q", query).build()
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: RuntimeException) {
+                        Toast.makeText(this, "无法打开搜索", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun createIntent(text: String): Intent = Intent(Intent.ACTION_SEND).apply {
+            component = ComponentName(BuildConfig.APPLICATION_ID, TextSegmentationActivity::class.java.name)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        }
+    }
+}
+
+internal enum class WordAction { COPY, SEARCH, DICTIONARY, SHARE }
+
+@Composable
+internal fun WordSheet(
+    result: WordSelection?,
+    loading: Boolean,
+    onAction: (WordAction, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var chosen by rememberSaveable { mutableStateOf(intArrayOf()) }
+    var expanded by rememberSaveable { mutableStateOf(intArrayOf()) }
+    ToolSheet(title = "文本分词", onDismiss = onDismiss) {
+        if (result == null || result.initial.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (loading) CircularProgressIndicator()
+                else Text("没有可分词的文字", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            return@ToolSheet
+        }
+        val words = remember(result, expanded) { result.expand(expanded.toSet()) }
+        val selected = remember(chosen) { chosen.toSet() }
+        val all = selected.size == words.size && selected.isNotEmpty()
+        val active = selected.isNotEmpty()
+        val canSplit = remember(words, selected) {
+            words.any { it.first in selected && result.canSplit(it) }
+        }
+        fun send(action: WordAction) {
+            val value = result.selectedText(words, selected)
+            if (value.isNotBlank()) onAction(action, value)
+        }
+        WordGrid(result.text, words, selected, { chosen = it.toIntArray() }, Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (active) "已选 ${selected.size} 项" else "点按或滑动选词",
+                modifier = Modifier.weight(1f),
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (canSplit) {
+                WordCommand("拆字") {
+                    val next = expanded.toMutableSet()
+                    val selection = selected.toMutableSet()
+                    for (word in words) {
+                        if (word.first in selected && result.canSplit(word)) next.add(word.first)
+                    }
+                    val before = words.mapTo(mutableSetOf()) { it.first }
+                    result.expand(next).forEach { if (it.first !in before) selection.add(it.first) }
+                    expanded = next.toIntArray()
+                    chosen = selection.toIntArray()
+                }
+            }
+            WordCommand(if (all) "清空" else "全选") {
+                chosen = if (all) intArrayOf() else IntArray(words.size) { words[it].first }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            WordIcon("搜索", MiuixIcons.Search, active) { send(WordAction.SEARCH) }
+            WordIcon("查词", Icons.AutoMirrored.Outlined.MenuBook, active) { send(WordAction.DICTIONARY) }
+            WordIcon("分享", MiuixIcons.Share, active) { send(WordAction.SHARE) }
+            ToolButton("复制", { send(WordAction.COPY) }, Modifier.weight(1f), primary = true, enabled = active)
         }
     }
 }
 
 @Composable
-private fun BigBangOverlayContent(
-    contentView: View,
-    touchX: Int,
-    touchY: Int,
-    onDismissRequesterChanged: ((() -> Unit)?) -> Unit,
-    onDismissRequest: () -> Boolean,
-    onDismissFinished: () -> Unit,
-    onEditMode: () -> Unit,
-    onSelectAll: () -> Unit,
-    onShareAll: () -> Unit,
-    onMore: () -> Unit,
-) {
-    val dark = isSystemInDarkTheme()
-    val panelMetrics = rememberOverlayPanelMetrics()
-    val panelBackground = if (dark) Color(0xFF171B20) else Color(0xFFF3F3F4)
-    val panelBorder = if (dark) Color(0xFF2E353E) else Color(0xFFD7D7DA)
-    val topBarColor = if (dark) Color(0xFF1D2126) else Color.White
-    val bottomBarColor = if (dark) Color(0xFF1D2126) else Color.White
-    val scrimColor = if (dark) Color.Black.copy(alpha = 0.62f) else Color.Black.copy(alpha = 0.48f)
-    val shadowColor = Color.Black.copy(alpha = 0.5f)
-    val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(panelMetrics.cornerRadius)
-    var panelVisible by remember { mutableStateOf(false) }
-    var dismissing by remember { mutableStateOf(false) }
-    var panelBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    val enterProgress by animateFloatAsState(
-        targetValue = if (panelVisible) 1f else 0f,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-        label = "bigbang_panel_enter",
-        finishedListener = {
-            if (dismissing && it == 0f) {
-                onDismissFinished()
-            }
-        },
-    )
-    val scrimProgress by animateFloatAsState(
-        targetValue = if (panelVisible) 1f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "bigbang_scrim_enter",
-    )
-    val transformOrigin = remember(panelBounds, touchX, touchY) {
-        val bounds = panelBounds
-        if (bounds == null || touchX < 0 || touchY < 0) {
-            TransformOrigin.Center
-        } else {
-            TransformOrigin(
-                pivotFractionX = ((touchX - bounds.left) / bounds.width).coerceIn(0f, 1f),
-                pivotFractionY = ((touchY - bounds.top) / bounds.height).coerceIn(0f, 1f),
-            )
-        }
+private fun WordCommand(text: String, onClick: () -> Unit) {
+    Box(Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+        .sizeIn(minHeight = 48.dp, minWidth = 48.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = MiuixTheme.colorScheme.primary, fontSize = 14.sp)
     }
-    val panelScale = 0.84f + (0.16f * enterProgress)
-    val requestDismiss = {
-        if (!dismissing && onDismissRequest()) {
-            dismissing = true
-            panelVisible = false
-        }
-    }
+}
 
-    DisposableEffect(requestDismiss) {
-        onDismissRequesterChanged(requestDismiss)
-        onDispose { onDismissRequesterChanged(null) }
-    }
-    LaunchedEffect(Unit) { panelVisible = true }
-
-    BackHandler(onBack = requestDismiss)
-    ApplyOverlaySystemBars(
-        statusBarColor = if (panelMetrics.fullScreen) topBarColor else Color.Transparent,
-        navigationBarColor = if (panelMetrics.fullScreen) bottomBarColor else Color.Transparent,
-        darkIcons = !dark,
-    )
-    OverlayScene(
-        scrimColor = scrimColor.copy(alpha = scrimColor.alpha * scrimProgress),
-        onDismiss = requestDismiss,
+@Composable
+private fun WordIcon(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    val tint = if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.disabledOnSecondary
+    val showLabel = LocalDensity.current.fontScale <= 1.3f
+    Column(
+        Modifier.clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        FloatingPanel(
-            width = panelMetrics.width,
-            height = panelMetrics.height,
-            fillMax = panelMetrics.fullScreen,
-            modifier = overlayPanelPlacement(panelMetrics)
-                .onGloballyPositioned { coordinates -> panelBounds = coordinates.boundsInWindow() }
-                .graphicsLayer {
-                    alpha = enterProgress
-                    scaleX = panelScale
-                    scaleY = panelScale
-                    this.transformOrigin = transformOrigin
-                },
-            shape = panelShape,
-            backgroundColor = panelBackground,
-            borderColor = panelBorder,
-            shadowColor = if (panelMetrics.multiWindow) null else shadowColor,
-        ) {
-            OverlayPanelScaffold(
-                topBar = {
-                    OverlayHeaderBar(
-                        backgroundColor = topBarColor,
-                        topInset = panelMetrics.topSystemInset,
-                        leftInset = panelMetrics.leftSystemInset,
-                        rightInset = panelMetrics.rightSystemInset,
-                        leading = {
-                            OverlayIconAction(
-                                imageVector = Icons.Outlined.Edit,
-                                tint = if (dark) Color(0xFFD7DEE7) else Color(0xFF6F6962),
-                                onClick = onEditMode,
-                                contentDescription = stringResource(R.string.bigbang_action_edit),
-                            )
-                            OverlayIconAction(
-                                imageVector = Icons.Outlined.SelectAll,
-                                tint = if (dark) Color(0xFFF2F5F8) else Color(0xFF6C6760),
-                                onClick = onSelectAll,
-                                contentDescription = stringResource(R.string.bigbang_action_select_all),
-                            )
-                        },
-                        center = {
-                            androidx.compose.material3.Text(
-                                text = stringResource(R.string.bigbang_overlay_title),
-                                color = if (dark) Color(0xFFF2F5F8) else Color(0xFFD1CCC6),
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        },
-                        trailing = {
-                            OverlayIconAction(
-                                imageVector = Icons.Outlined.Share,
-                                tint = if (dark) Color(0xFFF2F5F8) else Color(0xFF6C6760),
-                                onClick = onShareAll,
-                                contentDescription = stringResource(R.string.bigbang_action_share_all),
-                            )
-                            OverlayIconAction(
-                                imageVector = Icons.Outlined.MoreHoriz,
-                                tint = if (dark) Color(0xFFD7DEE7) else Color(0xFF6F6962),
-                                onClick = onMore,
-                                contentDescription = stringResource(R.string.bigbang_action_more),
-                            )
-                        },
-                    )
-                },
-                bottomBar = {
-                    OverlayBottomBar(
-                        backgroundColor = bottomBarColor,
-                        bottomInset = panelMetrics.bottomSystemInset,
-                        leftInset = panelMetrics.leftSystemInset,
-                        rightInset = panelMetrics.rightSystemInset,
-                        leading = {
-                            OverlayIconAction(
-                                imageVector = Icons.Outlined.DocumentScanner,
-                                tint = if (dark) Color(0x66F2F5F8) else Color(0x668D8983),
-                                enabled = false,
-                                onClick = {},
-                                contentDescription = stringResource(R.string.bigbang_action_ocr),
-                            )
-                        },
-                        center = {
-                            OverlayIconAction(
-                                iconRes = R.drawable.boom_cancel,
-                                tint = if (dark) Color(0xFFF2F5F8) else Color(0xFF8D8983),
-                                onClick = requestDismiss,
-                                contentDescription = stringResource(R.string.search_overlay_close),
-                            )
-                        },
-                        trailing = {
-                            OverlayIconAction(
-                                imageVector = Icons.Outlined.Language,
-                                tint = if (dark) Color(0x66F2F5F8) else Color(0x668D8983),
-                                enabled = false,
-                                onClick = {},
-                                contentDescription = stringResource(R.string.bigbang_action_language),
-                            )
-                        },
-                    )
-                },
-            ) { bodyModifier ->
-                Column(modifier = bodyModifier.fillMaxSize()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(bottom = 4.dp),
-                        factory = { contentView },
-                    )
-                }
-            }
-        }
+        Icon(icon, contentDescription = if (showLabel) null else label, tint = tint, modifier = Modifier.size(22.dp))
+        if (showLabel) Text(label, color = tint, fontSize = 11.sp)
     }
 }

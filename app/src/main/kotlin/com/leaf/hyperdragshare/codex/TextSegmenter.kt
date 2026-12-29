@@ -141,7 +141,7 @@ internal class TextSegmenter private constructor(context: Context) {
         }
 
         /**
-         * Converts cppjieba's UTF-16 token spans to the original BigBang word/punctuation format.
+         * Converts cppjieba's UTF-16 token spans to the local word and punctuation ranges.
          */
         fun buildSegments(text: String?, tokenSpans: IntArray?): IntArray? {
             if (text == null || text.isEmpty() || tokenSpans == null || tokenSpans.isEmpty()) {

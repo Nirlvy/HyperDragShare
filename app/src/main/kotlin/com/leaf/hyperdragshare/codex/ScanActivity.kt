@@ -10,21 +10,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModel
@@ -35,6 +33,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -139,8 +142,7 @@ abstract class ScanPanelActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = !dark
         }
         setContent {
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF79D6B2))
-                else lightColorScheme(primary = Color(0xFF137A5A))) {
+            ToolTheme(dark) {
                 ScanSheet(
                     results = session.results.filterKeys { it in modes },
                     suggest = prefs.suggestions,
@@ -213,7 +215,6 @@ private class ScanSession : ViewModel() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ScanSheet(
     results: Map<ScanMode, ScanResult>,
@@ -226,8 +227,6 @@ internal fun ScanSheet(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val icon = remember(context) { ActionIcon.RECOGNIZE.drawable(context).bitmap.asImageBitmap() }
     val available = ScanMode.entries.filter { results[it] is ScanResult.Ready }
     val working = results.values.any { it == ScanResult.Working }
     val failure = results.values.filterIsInstance<ScanResult.Failure>().firstOrNull()
@@ -236,69 +235,107 @@ internal fun ScanSheet(
     // Keep the result being read or edited if a retried QR scan finishes after OCR.
     if (mode != null && selected != mode) SideEffect { selected = mode }
     val current = results[mode] as? ScanResult.Ready
-    ModalBottomSheet(
-        onDismissRequest = onBack,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        dragHandle = null,
-        containerColor = MaterialTheme.colorScheme.surface,
+    val title = when {
+        available.size > 1 -> "识别结果"
+        mode != null -> mode.title
+        else -> "图片识别"
+    }
+    ToolSheet(
+        title = title,
+        onDismiss = onBack,
+        modifier = modifier,
+        trailing = if (working && current != null) {
+            { CircularProgressIndicator(size = 20.dp) }
+        } else null,
     ) {
-        Column(
-            modifier.fillMaxWidth().fillMaxHeight(0.54f).verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Image(icon, contentDescription = null, modifier = Modifier.size(32.dp))
-                val title = when {
-                    available.size > 1 -> "识别结果"
-                    mode != null -> mode.title
-                    else -> "图片识别"
-                }
-                Text(title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
-                if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                IconButton(onClick = onBack) { Icon(Icons.Rounded.Close, contentDescription = "关闭") }
+        if (mode == null || current == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (working) CircularProgressIndicator()
+                Text(
+                    text = if (working) "正在本机识别…" else failure?.message ?: emptyScanMessage(results.keys),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                if (!working && failure != null) ToolButton("重试", onRetry, primary = true)
             }
-            if (available.size > 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    available.forEach { item ->
-                        FilterChip(selected = mode == item, onClick = { selected = item }, label = { Text(item.title) })
-                    }
-                }
-            }
-            if (mode != null && current != null) {
-                key(mode) {
-                    OutlinedTextField(
-                        value = current.text,
-                        onValueChange = { onEdit(mode, it) },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("可编辑") },
-                        minLines = 2,
-                        maxLines = 4,
+            return@ToolSheet
+        }
+        val action = remember(mode, current.text, suggest) { scanAction(mode, current.text, suggest) }
+        val error = failure?.takeUnless { working }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val line = with(LocalDensity.current) { 24.sp.toDp() }
+            val tabHeight = maxOf(48.dp, line + 12.dp)
+            // Keep the actions pinned during normal reading. A short landscape window
+            // or the soft keyboard may leave less than a line for the editor.
+            val tabs = if (available.size > 1) tabHeight + 10.dp else 0.dp
+            val extra = if (action != null) maxOf(48.dp, line) + 10.dp else 0.dp
+            // Partial failures may add a multiline message as well as a link and retry control.
+            val compact = error != null || maxHeight < tabs + extra + line + 100.dp
+            val width = maxWidth
+            Column(
+                modifier = if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (available.size > 1) {
+                    TabRowWithContour(
+                        tabs = available.map { it.title },
+                        selectedTabIndex = available.indexOf(mode),
+                        onTabSelected = { selected = available[it] },
+                        maxWidth = width,
+                        height = tabHeight,
                     )
                 }
-                val action = remember(mode, current.text, suggest) {
-                    scanAction(mode, current.text, suggest)
+                key(mode) {
+                    TextField(
+                        value = current.text,
+                        onValueChange = { onEdit(mode, it) },
+                        label = "可编辑",
+                        useLabelAsPlaceholder = true,
+                        insideMargin = DpSize(14.dp, 12.dp),
+                        textStyle = MiuixTheme.textStyles.main.copy(color = MiuixTheme.colorScheme.onSurface),
+                        modifier = Modifier.fillMaxWidth().then(
+                            if (compact) Modifier.heightIn(min = 96.dp, max = 160.dp) else Modifier.weight(1f),
+                        ),
+                    )
                 }
-                val enabled = current.text.isNotBlank()
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { onCopy(current.text) }, enabled = enabled) { Text("复制") }
-                    OutlinedButton(onClick = { onShare(current.text) }, enabled = enabled) { Text("分享") }
-                    if (action != null) TextButton(onClick = { onAction(action) }) {
-                        Text(if (action.kind == SuggestedAction.Kind.LINK) "打开网页" else action.kind.label)
+                if (error != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = error.message,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ScanTextAction("重试", onRetry)
                     }
                 }
-            } else if (working) {
-                Text("正在本机识别…")
-            } else if (failure == null) {
-                Text(emptyScanMessage(results.keys))
-            }
-            if (failure != null && !working) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(failure.message, Modifier.weight(1f))
-                    TextButton(onClick = onRetry) { Text("重试") }
+                if (action != null) {
+                    ScanTextAction(
+                        text = if (action.kind == SuggestedAction.Kind.LINK) "打开网页" else action.kind.label,
+                        onClick = { onAction(action) },
+                        modifier = Modifier.align(Alignment.End),
+                    )
+                }
+                val enabled = current.text.isNotBlank()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ToolButton("分享", { onShare(current.text) }, Modifier.weight(1f), enabled = enabled)
+                    ToolButton("复制", { onCopy(current.text) }, Modifier.weight(1f), primary = true, enabled = enabled)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScanTextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = MiuixTheme.colorScheme.primary, style = MiuixTheme.textStyles.body1)
     }
 }
 

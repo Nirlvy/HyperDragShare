@@ -2,7 +2,7 @@ package com.leaf.hyperdragshare.codex
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.Snapshot
@@ -27,8 +27,19 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper.shadowMainLooper
+import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+
+// The older native Skia bundled with Robolectric 33/34 rejects AGSL layout(color).
+// Use Miuix's built-in rounded-corner fallback only for those test renderers.
+@Composable
+internal fun TestToolTheme(dark: Boolean, content: @Composable () -> Unit) {
+    ToolTheme(dark) {
+        if (android.os.Build.VERSION.SDK_INT >= 35) content()
+        else CompositionLocalProvider(LocalSquircleEnabled provides false) { content() }
+    }
+}
 
 /** Exercise the actual sheet in a synthetic in-memory window, without screen capture. */
 @RunWith(RobolectricTestRunner::class)
@@ -45,8 +56,12 @@ class ScanSheetTest {
         // Exercise successive openings on the same display and frame clock.
         verifySheet(ScanMode.QR)
         verifySheet(ScanMode.OCR)
-        // Keep one native Compose frame clock per Android runtime across all three windows.
+        // Keep one native Compose frame clock per Android runtime across these windows.
         verifyHoldLogPreferences()
+        verifyWordSheet(scale = 2f, dark = true)
+        verifyWordSheet(scale = 1f, dark = false)
+        RuntimeEnvironment.setQualifiers("w680dp-h320dp-land-mdpi")
+        verifyWordSheet(scale = 2f, dark = true)
     }
 
     private fun verifySheet(first: ScanMode) {
@@ -63,7 +78,7 @@ class ScanSheetTest {
             var events = 0
             activity.setContent {
                 CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
-                    MaterialTheme {
+                    TestToolTheme(dark = first == ScanMode.OCR) {
                         ScanSheet(
                             results = results,
                             suggest = true,

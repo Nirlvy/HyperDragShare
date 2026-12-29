@@ -74,7 +74,9 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleBackground
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -265,7 +267,7 @@ internal class ModernPreviewOverlayView(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            androidx.compose.material3.Text(
+                            Text(
                                 text = payload.text.orEmpty(),
                                 color = MiuixTheme.colorScheme.onSurfaceContainer,
                                 fontSize = 14.sp,
@@ -316,9 +318,9 @@ internal class ModernMenuOverlayView(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            androidx.compose.material3.Text(
+                            Text(
                                 text = "没有可用的分享应用",
-                                color = MiuixTheme.colorScheme.onSurfaceContainer,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 fontSize = 13.sp,
                             )
                         }
@@ -535,7 +537,7 @@ private fun ModernShareTarget(
             )
             val background by animateColorAsState(
                 targetValue = if (selected) {
-                    MiuixTheme.colorScheme.onSurfaceContainer.copy(alpha = 0.12f)
+                    MiuixTheme.colorScheme.targetHighlight
                 } else {
                     Color.Transparent
                 },
@@ -546,8 +548,15 @@ private fun ModernShareTarget(
                 .fillMaxSize()
                 .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) }
                 .then(
-                    if (selected) Modifier.squircleBackground(color = background, cornerRadius = 12.dp)
-                    else Modifier,
+                    if (selected) {
+                        Modifier
+                            .squircleBackground(color = background, cornerRadius = TARGET_CORNER_DP.dp)
+                            .squircleBorder(
+                                width = 1.dp,
+                                color = MiuixTheme.colorScheme.targetOutline,
+                                cornerRadius = TARGET_CORNER_DP.dp,
+                            )
+                    } else Modifier,
                 )
                 .padding(vertical = 4.dp)
             val contents: @Composable () -> Unit = {
@@ -562,7 +571,7 @@ private fun ModernShareTarget(
                             scaleY = selectedScale
                         },
                 )
-                androidx.compose.material3.Text(
+                Text(
                     text = target.dragLabel(compact, LocalDensity.current.fontScale > 1.1f)?.toString().orEmpty(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp).alpha(iconOpacity),
                     color = MiuixTheme.colorScheme.onSurfaceContainer,
@@ -608,7 +617,7 @@ private fun ModernTargetIcon(
             modifier = modifier,
             contentAlignment = Alignment.Center,
         ) {
-            androidx.compose.material3.Text(
+            Text(
                 text = target.label?.firstOrNull()?.toString() ?: "?",
                 color = MiuixTheme.colorScheme.onSurfaceContainer.copy(alpha = opacity),
                 fontSize = 18.sp,

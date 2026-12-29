@@ -72,7 +72,7 @@
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.scan"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.DragShare.BigBangOverlay" />
+            android:theme="@style/Theme.DragShare.ToolOverlay" />
         <activity
             android:name=".IncomingImageActivity"
             android:exported="true"
@@ -80,7 +80,7 @@
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.incoming"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.DragShare.BigBangOverlay">
+            android:theme="@style/Theme.DragShare.ToolOverlay">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -108,7 +108,7 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.picker"
-            android:theme="@style/Theme.DragShare.BigBangOverlay" />
+            android:theme="@style/Theme.DragShare.ToolOverlay" />
 
         <activity
             android:name=".TextSegmentationActivity"
@@ -116,7 +116,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity="${applicationId}.overlay"
-            android:theme="@style/Theme.DragShare.BigBangOverlay" />
+            android:theme="@style/Theme.DragShare.ToolOverlay" />
 
         <service
             android:name=".DragShareTileService"

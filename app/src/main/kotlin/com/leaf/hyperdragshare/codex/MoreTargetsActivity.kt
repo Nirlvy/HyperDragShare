@@ -14,20 +14,28 @@ import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.InputField
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal object DropTools {
     const val SHELF = "builtin:shelf"
@@ -207,9 +215,10 @@ internal fun copyPrivateText(context: Context, label: String, text: String) {
 class MoreTargetsActivity : ComponentActivity() {
     private var committed = false
 
-    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setRecentsScreenshotEnabled(false)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val staged = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         val payload = if (staged == null) CapturedContent.text(intent.getStringExtra(Intent.EXTRA_TEXT), null, null)
             else CapturedContent.stagedImage()
@@ -231,7 +240,8 @@ class MoreTargetsActivity : ComponentActivity() {
         setContent {
             var apps by remember { mutableStateOf<List<ShareTarget>?>(null) }
             var tools by remember { mutableStateOf(emptyList<ShareTarget>()) }
-            var query by remember { mutableStateOf("") }
+            var query by rememberSaveable { mutableStateOf("") }
+            var searchExpanded by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 tools = withContext(Dispatchers.IO) { PickerTargets.tools(applicationContext, prefs, payload) }
                 apps = withContext(Dispatchers.IO) {
@@ -241,24 +251,37 @@ class MoreTargetsActivity : ComponentActivity() {
                     PickerTargets.apps(applicationContext, targets, prefs, payload.isImage())
                 }
             }
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-                ModalBottomSheet(onDismissRequest = { finish() }) {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            label = { Text("搜索操作或应用") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        )
-                        val term = query.trim()
-                        val actions = tools.filter { PickerTargets.matches(it, term) }
-                        val visible = apps?.filter { PickerTargets.matches(it, term) }
-                        LazyColumn(Modifier.weight(1f, fill = false)) {
-                            pickerSection("操作", actions, ::choose)
-                            pickerSection("分享给", visible.orEmpty(), ::choose)
-                            if (visible == null || (actions.isEmpty() && visible.isEmpty())) {
-                                item { Text(if (visible == null) "加载中…" else "没有匹配的操作或应用", Modifier.padding(20.dp)) }
+            ToolTheme(dark) {
+                ToolSheet(title = "更多应用", onDismiss = ::finish, fraction = 0.78f) {
+                    val focus = LocalFocusManager.current
+                    val term = query.trim()
+                    val actions = tools.filter { PickerTargets.matches(it, term) }
+                    val visible = apps?.filter { PickerTargets.matches(it, term) }
+                    // The search field can scroll out of the way in landscape with the IME open.
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        item(key = "search") {
+                            InputField(
+                                query = query,
+                                onQueryChange = { query = it },
+                                onSearch = {
+                                    focus.clearFocus()
+                                    searchExpanded = false
+                                },
+                                expanded = searchExpanded,
+                                onExpandedChange = { searchExpanded = it },
+                                label = if (LocalDensity.current.fontScale > 1.5f) "搜索" else "搜索操作或应用",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        pickerSection("操作", actions, ::choose)
+                        pickerSection("分享给", visible.orEmpty(), ::choose)
+                        if (visible == null || (actions.isEmpty() && visible.isEmpty())) {
+                            item {
+                                Text(
+                                    text = if (visible == null) "加载中…" else "没有匹配的操作或应用",
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 20.dp),
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
                             }
                         }
                     }
@@ -271,15 +294,16 @@ class MoreTargetsActivity : ComponentActivity() {
 private fun LazyListScope.pickerSection(title: String, targets: List<ShareTarget>, choose: (ShareTarget) -> Unit) {
     if (targets.isEmpty()) return
     item(key = title) {
-        Text(title, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        SmallTitle(text = title, insideMargin = PaddingValues(start = 4.dp, top = 16.dp, bottom = 4.dp))
     }
     items(targets, key = { it.key().orEmpty() }) { target ->
-        ListItem(
-            headlineContent = { Text(target.label.toString()) },
-            supportingContent = if (target.isBuiltIn()) null else ({ Text(target.packageName()) }),
-            leadingContent = { TargetIcon(target) },
-            modifier = Modifier.clickable { choose(target) },
+        BasicComponent(
+            title = target.label.toString(),
+            summary = if (target.isBuiltIn()) null else target.packageName(),
+            startAction = { TargetIcon(target, modifier = Modifier.padding(end = 12.dp)) },
+            insideMargin = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+            onClick = { choose(target) },
+            role = Role.Button,
         )
     }
 }

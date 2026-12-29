@@ -28,7 +28,9 @@ internal class TextSegmentationTargetIconDrawable(
 
     init {
         fallbackPaint.color = Color.WHITE
-        fallbackPaint.style = Paint.Style.FILL
+        fallbackPaint.style = Paint.Style.STROKE
+        fallbackPaint.strokeCap = Paint.Cap.ROUND
+        fallbackPaint.strokeWidth = 2.5f
     }
 
     override fun draw(canvas: Canvas) {
@@ -54,25 +56,18 @@ internal class TextSegmentationTargetIconDrawable(
             currentGlyph.bounds = glyphBounds
             currentGlyph.draw(canvas)
         } else {
-            drawFallbackGlyph(canvas, glyphBounds, size)
+            drawFallbackGlyph(canvas, glyphBounds)
         }
     }
 
-    private fun drawFallbackGlyph(canvas: Canvas, bounds: Rect, tileSize: Float) {
+    private fun drawFallbackGlyph(canvas: Canvas, bounds: Rect) {
+        // Match the 24-unit vector when the host cannot load the module's resources.
         fallbackPaint.alpha = alpha
-        val lineHeight = max(2f, tileSize * 0.11f)
-        val radius = lineHeight / 2f
-        val left = bounds.left + bounds.width() * 0.04f
-        val right = bounds.right - bounds.width() * 0.04f
-        for (index in 0 until 3) {
-            val centerY = bounds.top + bounds.height() * (0.23f + index * 0.27f)
-            canvas.drawRoundRect(
-                RectF(left, centerY - radius, right, centerY + radius),
-                radius,
-                radius,
-                fallbackPaint,
-            )
-        }
+        canvas.save()
+        canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+        canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+        canvas.drawLines(WORD_STROKES, fallbackPaint)
+        canvas.restore()
     }
 
     override fun setAlpha(alpha: Int) {
@@ -88,4 +83,12 @@ internal class TextSegmentationTargetIconDrawable(
     }
 
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    private companion object {
+        val WORD_STROKES = floatArrayOf(
+            3f, 5f, 9f, 5f, 15f, 5f, 21f, 5f,
+            3f, 12f, 13f, 12f, 19f, 12f, 21f, 12f,
+            3f, 19f, 6f, 19f, 12f, 19f, 18f, 19f,
+        )
+    }
 }

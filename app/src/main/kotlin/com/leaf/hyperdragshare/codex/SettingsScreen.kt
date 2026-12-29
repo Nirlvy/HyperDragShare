@@ -2470,7 +2470,7 @@ private fun copySettings(
 
 @Suppress("DEPRECATION")
 @Composable
-private fun SyncSystemBars(dark: Boolean) {
+internal fun SyncSystemBars(dark: Boolean) {
     val view = LocalView.current
     SideEffect {
         val activity = view.context as? Activity ?: return@SideEffect
