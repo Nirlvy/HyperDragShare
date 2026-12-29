@@ -32,7 +32,10 @@ internal object AccessibilityRuntimeStatus {
 
     fun setRootInputReady(open: Boolean, receivedDown: Boolean = false) {
         val listening = open && state.value.connected
-        state.value = Input(state.value.connected, listening, listening && receivedDown)
+        val next = Input(state.value.connected, listening, listening && receivedDown)
+        if (state.value == next) return
+        state.value = next
+        HoldLog.inputChanged(next)
     }
 
     // The manager can omit an enabled service that is not currently bound. The secure
@@ -60,7 +63,7 @@ internal object AccessibilityRuntimeStatus {
     internal fun containsService(configured: String?, self: ComponentName): Boolean =
         configured.orEmpty().splitToSequence(':').any { ComponentName.unflattenFromString(it) == self }
 
-    // Only collected by a started screen or listening tile. No polling, permission changes or Root probes.
+    // Observed by a started screen, listening tile, or the optional Debug history. No polling, permission changes or Root probes.
     fun observeServiceSwitch(context: Context) = callbackFlow {
         val resolver = context.contentResolver
         val observer = object : ContentObserver(null) {

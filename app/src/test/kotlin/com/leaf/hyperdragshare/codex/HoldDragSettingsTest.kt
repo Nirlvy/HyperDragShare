@@ -52,7 +52,7 @@ class HoldDragSettingsTest {
     }
 
     @Test
-    fun freshSettingsAndLegacyQuickDragBothUseTheThreeSecondHold() {
+    fun freshSettingsAndLegacyQuickDragBothUseTheTwoSecondHold() {
         for (quick in listOf(false, true)) {
             prefs.edit().putBoolean("quick_drag", quick).putBoolean("hold_drag", false).apply()
             val current = DragShareSettings.readLocal(app)

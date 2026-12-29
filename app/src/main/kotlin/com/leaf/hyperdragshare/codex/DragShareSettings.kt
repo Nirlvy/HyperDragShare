@@ -431,6 +431,7 @@ internal class DragShareSettings(
             .putBoolean(KEY_HOLD_DRAG, true)
             .apply()
         DragShareLog.configure(this)
+        HoldLog.configure(context, debugEnabled)
         DragShareLog.i(
             "DragShare/Settings",
             "logging configured level=" + logLevel + " destination=" + logDestination,

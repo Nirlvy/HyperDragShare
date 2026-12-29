@@ -163,7 +163,7 @@ class HoldDragServiceTest {
         loadLegacyGesture()
         press()
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 148f, 200f, 295L)
-        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
         assertFalse(controller.hasGesture())
         assertFalse(cardClaimed())
         assertEquals(0, screenshots.count)
@@ -171,10 +171,10 @@ class HoldDragServiceTest {
     }
 
     @Test
-    fun legacyHorizontalGestureNowShowsTheOriginalPictureAtExactlyThreeSeconds() {
+    fun legacyHorizontalGestureNowShowsTheOriginalPictureAtExactlyTwoSeconds() {
         loadLegacyGesture()
         press("android.widget.ImageView")
-        main.idleFor(2749, TimeUnit.MILLISECONDS)
+        main.idleFor(1749, TimeUnit.MILLISECONDS)
         assertFalse(controller.hasGesture())
         main.idleFor(1, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
@@ -191,7 +191,7 @@ class HoldDragServiceTest {
             window.reads = 0
             loadLegacyGesture(trigger, false, if (trigger % 2 == 0) "DRAG" else "EDGE")
             press()
-            main.idleFor(2749, TimeUnit.MILLISECONDS)
+            main.idleFor(1749, TimeUnit.MILLISECONDS)
             assertFalse(controller.isActive())
             main.idleFor(1, TimeUnit.MILLISECONDS)
             assertTrue("old trigger $trigger", controller.isActive())
@@ -210,12 +210,12 @@ class HoldDragServiceTest {
     }
 
     @Test
-    fun aVerticalScrollStillDiscardsTheEarlyVideoCrop() {
+    fun aVerticalScrollStillDiscardsTheEarlySurfaceCrop() {
         loadLegacyGesture()
         press("android.view.SurfaceView")
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, 216f, 280L)
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 170f, 216f, 320L)
-        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
         assertTrue(screenshots.frame!!.isRecycled)
         assertFalse(controller.hasGesture())
         assertFalse(cardClaimed())
@@ -230,7 +230,7 @@ class HoldDragServiceTest {
         })
         main.idleFor(250, TimeUnit.MILLISECONDS)
         worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
         assertEquals(0, window.reads)
         assertEquals(0, screenshots.count)
         assertFalse(controller.hasGesture())
@@ -244,17 +244,17 @@ class HoldDragServiceTest {
         source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
         main.idleFor(250, TimeUnit.MILLISECONDS)
         worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idleFor(3000, TimeUnit.MILLISECONDS)
+        main.idleFor(2000, TimeUnit.MILLISECONDS)
         assertEquals(0, screenshots.count)
         assertFalse(controller.isActive())
         assertFalse(cardClaimed())
     }
 
     @Test
-    fun switchingAfterTheFirstMoveCancelsTheVisibleVideoFrame() {
+    fun switchingAfterTheFirstMoveCancelsTheVisibleTexture() {
         loadLegacyGesture()
         press("android.view.TextureView")
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 141f, 210f, 3100L)
         main.idle()
         assertTrue(controller.isActive())
@@ -281,6 +281,7 @@ class HoldDragServiceTest {
         if (::source.isInitialized) source.cancel()
         controller.destroy()
         worker.shutdownNow()
+        HoldLog.configure(service, false)
     }
 
     private fun openMenu(pkg: String) {
@@ -304,13 +305,13 @@ class HoldDragServiceTest {
         worker.submit {}.get(5, TimeUnit.SECONDS)
         main.idle()
         openMenu("sample.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         assertEquals(1, window.reads)
     }
 
     private fun liftAndCheck(expected: HoldDiagnostics.Outcome) {
-        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 3001L)
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 2001L)
         main.idle()
         assertEquals(expected, HoldDiagnostics.recent.value?.outcome)
     }
@@ -318,7 +319,7 @@ class HoldDragServiceTest {
     @Test
     fun debugOffErasesResultsWithoutDisablingTheGestureOrRequiringAServiceRestart() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
         DragShareSettings.fromBundle(Bundle().apply {
             putBoolean("hold_drag", true)
@@ -328,7 +329,7 @@ class HoldDragServiceTest {
         assertNull(HoldDiagnostics.recent.value)
         window.reads = 0
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 6500L)
         main.idle()
@@ -342,7 +343,7 @@ class HoldDragServiceTest {
         source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
         main.idleFor(250, TimeUnit.MILLISECONDS)
         worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         assertFalse(controller.hasGesture())
         liftAndCheck(HoldDiagnostics.Outcome.IMAGE)
         val result = HoldDiagnostics.recent.value
@@ -359,7 +360,7 @@ class HoldDragServiceTest {
         source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
         main.idleFor(250, TimeUnit.MILLISECONDS)
         worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         assertEquals(0, screenshots.count)
         assertFalse(controller.hasGesture())
         liftAndCheck(HoldDiagnostics.Outcome.EXCLUDED)
@@ -390,7 +391,7 @@ class HoldDragServiceTest {
                 worker.submit {}.get(5, TimeUnit.SECONDS)
                 main.idle()
                 openMenu("sample.app")
-                main.idleFor(2000, TimeUnit.MILLISECONDS)
+                main.idleFor(1000, TimeUnit.MILLISECONDS)
                 assertFalse(controller.hasGesture())
                 assertEquals(1, window.reads)
                 liftAndCheck(outcome)
@@ -409,7 +410,7 @@ class HoldDragServiceTest {
         })
         main.idleFor(250, TimeUnit.MILLISECONDS)
         worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         assertEquals(0, window.reads)
         assertFalse(controller.hasGesture())
         liftAndCheck(HoldDiagnostics.Outcome.UNSTABLE)
@@ -423,7 +424,7 @@ class HoldDragServiceTest {
         worker.submit {}.get(5, TimeUnit.SECONDS)
         main.idleFor(50, TimeUnit.MILLISECONDS)
         worker.submit {}.get(5, TimeUnit.SECONDS)
-        main.idleFor(2700, TimeUnit.MILLISECONDS)
+        main.idleFor(1700, TimeUnit.MILLISECONDS)
         assertEquals(2, window.reads)
         assertFalse(controller.hasGesture())
         liftAndCheck(HoldDiagnostics.Outcome.NO_TARGET)
@@ -433,21 +434,21 @@ class HoldDragServiceTest {
     fun movementBeforeTheDeadlineReleasesTheFrameAndExplainsTheFailure() {
         press("android.widget.ImageView")
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 150f, 200f, 260L)
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         assertTrue(screenshots.frame!!.isRecycled)
         assertFalse(controller.hasGesture())
         liftAndCheck(HoldDiagnostics.Outcome.MOVED)
     }
 
     @Test
-    fun aPullAtTwoPointSevenSecondsKeepsTheImageUnderTheMenuUntilThreeSeconds() {
+    fun aPullAtOnePointSevenSecondsKeepsTheImageUnderTheMenuUntilTwoSeconds() {
         press("android.widget.ImageView")
         val original = screenshots.frame!!
         openMenu("sample.app")
-        main.idleFor(1700, TimeUnit.MILLISECONDS)
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 80f, 225f, 2700L)
+        main.idleFor(700, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 80f, 225f, 1700L)
         main.idleFor(299, TimeUnit.MILLISECONDS)
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 50f, 285f, 2999L)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 50f, 285f, 1999L)
         assertFalse(controller.hasGesture())
         main.idleFor(1, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
@@ -464,8 +465,8 @@ class HoldDragServiceTest {
         val edge = service.resources.displayMetrics.heightPixels - 16f
         press()
         openMenu("sample.app")
-        main.idleFor(1700, TimeUnit.MILLISECONDS)
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, edge, 2700L)
+        main.idleFor(700, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, edge, 1700L)
         main.idleFor(300, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         assertFalse(ReflectionHelpers.getField<Boolean>(controller, "menuShown"))
@@ -485,8 +486,8 @@ class HoldDragServiceTest {
         val edge = service.resources.displayMetrics.heightPixels - 16f
         press()
         openMenu("sample.app")
-        main.idleFor(1700, TimeUnit.MILLISECONDS)
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, edge - 30f, 2700L)
+        main.idleFor(700, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, edge - 30f, 1700L)
         main.idleFor(300, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, edge, 3100L)
@@ -501,8 +502,8 @@ class HoldDragServiceTest {
     fun menuAfterOneSecondDoesNotReplaceTheOriginalText() {
         press()
         openMenu("sample.app")
-        main.idleFor(1850, TimeUnit.MILLISECONDS)
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 115f, 224f, 2850L)
+        main.idleFor(850, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 115f, 224f, 1850L)
         main.idleFor(149, TimeUnit.MILLISECONDS)
         assertFalse(controller.hasGesture())
         main.idleFor(1, TimeUnit.MILLISECONDS)
@@ -516,12 +517,31 @@ class HoldDragServiceTest {
     }
 
     @Test
-    fun originalVideoFrameIsUsedOnceEvenWhenMenuCoversThePlayer() {
+    fun aPlayerLongPressLeavesTheOriginalGestureAloneWithoutCapturingOrClaimingTheCard() {
+        window.role = "android.widget.VideoView"
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        assertFalse(cardClaimed())
+        window.role = "android.widget.ImageView"
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        assertEquals(1, window.reads)
+        assertEquals(0, screenshots.count)
+        assertFalse(controller.hasGesture())
+        assertFalse(cardClaimed())
+        liftAndCheck(HoldDiagnostics.Outcome.VIDEO)
+    }
+
+    @Test
+    fun originalTextureIsUsedOnceEvenWhenMenuCoversTheSurface() {
         press("android.view.TextureView")
         val original = screenshots.frame!!
         window.role = "android.widget.TextView"
         openMenu("sample.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         val session = ReflectionHelpers.getField<Any>(controller, "session")
         val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
@@ -532,14 +552,14 @@ class HoldDragServiceTest {
     }
 
     @Test
-    fun latePullReleasedJustBeforeThreeSecondsReportsTheActualDuration() {
+    fun latePullReleasedJustBeforeTwoSecondsReportsTheActualDuration() {
         press("android.widget.ImageView")
         openMenu("sample.app")
-        main.idleFor(1700, TimeUnit.MILLISECONDS)
-        source.onPointerEvent(MotionEvent.ACTION_MOVE, 50f, 285f, 2700L)
+        main.idleFor(700, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 50f, 285f, 1700L)
         main.idleFor(299, TimeUnit.MILLISECONDS)
         liftAndCheck(HoldDiagnostics.Outcome.SHORT)
-        assertEquals(2999L, HoldDiagnostics.recent.value!!.durationMs)
+        assertEquals(1999L, HoldDiagnostics.recent.value!!.durationMs)
         main.idleFor(1, TimeUnit.MILLISECONDS)
         assertTrue(screenshots.frame!!.isRecycled)
         assertFalse(controller.hasGesture())
@@ -550,7 +570,7 @@ class HoldDragServiceTest {
         press("android.widget.ImageView")
         openMenu("sample.app")
         source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 1001L)
-        main.idleFor(2500, TimeUnit.MILLISECONDS)
+        main.idleFor(1500, TimeUnit.MILLISECONDS)
         assertTrue(screenshots.frame!!.isRecycled)
         assertEquals(1, screenshots.count)
         assertFalse(controller.hasGesture())
@@ -565,7 +585,7 @@ class HoldDragServiceTest {
         source.setDebugEnabled(false)
         press("android.widget.ImageView")
         openMenu("sample.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         val preview = ReflectionHelpers.getField<ModernOverlayWindow>(controller, "modernPreviewWindow")
         assertTrue(preview.isShowing())
@@ -604,7 +624,7 @@ class HoldDragServiceTest {
     @Suppress("DEPRECATION")
     fun ourOverlayDoesNotCancelItsOwnDragButOpeningOurActivityDoes() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         fun notifyWindow(id: Int, type: Int) {
             val info = AccessibilityWindowInfo.obtain()
@@ -655,7 +675,7 @@ class HoldDragServiceTest {
         window.longClick = true
         press("android.view.View")
         openMenu("sample.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         assertEquals(1, screenshots.count)
         val session = ReflectionHelpers.getField<Any>(controller, "session")
@@ -679,7 +699,7 @@ class HoldDragServiceTest {
         val original = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
         window.owner = original
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         for (type in listOf(AccessibilityWindowInfo.TYPE_INPUT_METHOD,
             AccessibilityWindowInfo.TYPE_SYSTEM, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)) {
             // getWindows() supplies fresh instances. The service releases them after the event.
@@ -698,7 +718,7 @@ class HoldDragServiceTest {
         val original = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
         window.owner = original
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         val overlay = surface(91, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)
         announce(-1, service.packageName, original, overlay)
         assertTrue(controller.isActive())
@@ -711,7 +731,7 @@ class HoldDragServiceTest {
     @Test
     fun anInterruptionOfFeedbackDoesNotReleaseAConfirmedPress() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         service.onInterrupt()
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 114f, 251f, 3500L)
         main.idle()
@@ -724,7 +744,7 @@ class HoldDragServiceTest {
     @Test
     fun anInputCancellationAfterThePreviewIsNotReportedAsSuccess() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         source.onPointerEvent(MotionEvent.ACTION_CANCEL, 105f, 215f, 3500L)
         main.idle()
         assertFalse(controller.hasGesture())
@@ -741,7 +761,7 @@ class HoldDragServiceTest {
         window.owner = surface(72, AccessibilityWindowInfo.TYPE_APPLICATION, true)
         press("android.view.View")
         openMenu("sample.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         val preview = ReflectionHelpers.getField<ModernOverlayWindow>(controller, "modernPreviewWindow")
         val layout = ReflectionHelpers.getField<android.view.WindowManager.LayoutParams>(controller, "previewParams")
         assertTrue(preview.isShowing())
@@ -777,7 +797,7 @@ class HoldDragServiceTest {
     @Test
     fun twoDistinctMovesInOneMillisecondKeepTheLatestPosition() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 108f, 240f, 3100L)
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 113f, 265f, 3100L)
         main.idle()
@@ -789,7 +809,7 @@ class HoldDragServiceTest {
     @Test
     fun movingOutOfTheMenuHidesOnlyTheTargetsAndReEnteringWorks() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         val edge = service.resources.displayMetrics.heightPixels - 32f
         for ((i, target) in listOf(edge, 220f, edge).withIndex()) {
             source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, target, 3100L + i * 240)
@@ -808,7 +828,7 @@ class HoldDragServiceTest {
         val clipboard = service.getSystemService(android.content.ClipboardManager::class.java)
         clipboard.clearPrimaryClip()
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         val edge = service.resources.displayMetrics.heightPixels - 38f
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, edge, 3200L)
         main.idleFor(300, TimeUnit.MILLISECONDS)
@@ -825,14 +845,72 @@ class HoldDragServiceTest {
         source.onPointerEvent(MotionEvent.ACTION_UP, x, y, 3800L)
         main.idle()
         assertEquals("Original", clipboard.primaryClip?.getItemAt(0)?.text)
+        val trace = HoldLog.entries.value.filter { it.number > 0 }
+        assertEquals(1, trace.map { it.number }.distinct().size)
+        assertEquals(
+            listOf(
+                HoldLog.Step.ATTACHED, HoldLog.Step.PREVIEW, HoldLog.Step.MOVE,
+                HoldLog.Step.MENU, HoldLog.Step.HIGHLIGHT,
+                HoldLog.Step.UP, HoldLog.Step.DROP, HoldLog.Step.ACTION, HoldLog.Step.COPIED,
+            ),
+            trace.map { it.step },
+        )
+        val report = HoldLog.report(service)
+        for (privateValue in listOf("sample.app", "Original", "content://", "/dev/input/")) {
+            assertFalse(report.contains(privateValue))
+        }
         assertFalse(controller.hasGesture())
         assertFalse(cardClaimed())
     }
 
     @Test
+    fun releasingWithoutMovementAndLeavingTheEdgeHaveDifferentReports() {
+        press()
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+        assertEquals(HoldLog.Step.NO_DRAG, HoldLog.entries.value.last { it.number > 0 }.step)
+        val clipboard = service.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.clearPrimaryClip()
+        window.reads = 0
+        press()
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        val edge = service.resources.displayMetrics.heightPixels - 38f
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, edge, 2200L)
+        main.idleFor(300, TimeUnit.MILLISECONDS)
+        val items = ReflectionHelpers.getField<List<android.view.View>>(controller, "menuItems")
+        val copy = items.first { (it.tag as ShareTarget).isCopyTextToClipboard() }
+        val location = IntArray(2)
+        copy.getLocationOnScreen(location)
+        val x = location[0] + copy.width / 2f
+        val y = location[1] + copy.height / 2f
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, x, y, 2600L)
+        main.idle()
+        assertSame(copy.tag, ReflectionHelpers.getField<ShareTarget?>(controller, "selectedTarget"))
+        source.onPointerEvent(MotionEvent.ACTION_UP, x, 140f, 2700L)
+        main.idle()
+        assertNull(clipboard.primaryClip)
+        assertEquals(HoldLog.Step.LEFT_TARGET, HoldLog.entries.value.last { it.number > 0 }.step)
+    }
+
+    @Test
+    fun disabledContentTypesAvoidEvenReadingTheRootNode() {
+        DragShareSettings.fromBundle(Bundle().apply {
+            putBoolean("text_sharing_enabled", false)
+            putBoolean("image_sharing_enabled", false)
+        }).saveLocal(service)
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        main.idleFor(2100, TimeUnit.MILLISECONDS)
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        main.idle()
+        assertEquals(0, window.reads)
+        assertEquals(0, screenshots.count)
+        assertFalse(controller.hasGesture())
+    }
+
+    @Test
     fun anUpInsideTheEdgeWithoutAMoveThereCannotCreateTheMenu() {
         press()
-        main.idleFor(2750, TimeUnit.MILLISECONDS)
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 100f, 250f, 3130L)
         main.idle()
         assertFalse(ReflectionHelpers.getField<Boolean>(controller, "menuShown"))
@@ -840,6 +918,7 @@ class HoldDragServiceTest {
         source.onPointerEvent(MotionEvent.ACTION_UP, 88f, service.resources.displayMetrics.heightPixels - 45f, 3190L)
         main.idle()
         assertTrue(ReflectionHelpers.getField<Boolean>(session, "cancelled"))
+        assertEquals(HoldLog.Step.NO_MENU, HoldLog.entries.value.last { it.number > 0 }.step)
         assertFalse(controller.hasGesture())
         assertFalse(cardClaimed())
     }
@@ -849,7 +928,7 @@ class HoldDragServiceTest {
         press()
         source.onPointerEvent(MotionEvent.ACTION_MOVE, 150f, 200f, 260L)
         openMenu("other.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         assertFalse(controller.hasGesture())
         liftAndCheck(HoldDiagnostics.Outcome.MOVED)
     }
@@ -858,7 +937,7 @@ class HoldDragServiceTest {
     fun switchingAppsAfterThePreviewAppearsEndsTheGestureBeforeDrop() {
         press()
         openMenu("sample.app")
-        main.idleFor(2000, TimeUnit.MILLISECONDS)
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
         assertTrue(controller.isActive())
         service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
             packageName = "other.app"

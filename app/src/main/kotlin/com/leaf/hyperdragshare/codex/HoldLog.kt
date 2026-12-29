@@ -1,0 +1,190 @@
+package com.leaf.hyperdragshare.codex
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.text.format.DateFormat
+import androidx.core.content.edit
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** Debug-only history shared by the service and settings process. No free-form input or Logcat. */
+internal object HoldLog {
+    const val LIMIT = 160
+    enum class Step(val label: String) {
+        START("开始记录"), SWITCH_ON("系统开关已开"), SWITCH_OFF("系统开关已关"),
+        SWITCH_UNKNOWN("无法读取系统开关"), INITIAL_OFFLINE("开始记录时服务未连接"),
+        BOUND("服务已连接"), UNBOUND("服务已解绑"),
+        DESTROYED("服务已销毁"), INTERRUPT("服务收到中断"), SCREEN_OFF("屏幕关闭"),
+        SCREEN_ON("屏幕点亮"), UNLOCK("已解锁"), INPUT_STOP("触摸输入停止"),
+        INPUT_WAIT("等待读取触摸"), INPUT_READY("触摸输入已就绪"), FIRST_DOWN("已收到按下"),
+        INPUT_RETRY("自动重连触摸输入"), INPUT_MANUAL("手动重连触摸输入"),
+        INPUT_FAILED("自动重试已用完"), ATTACHED("已挂载小窗"), PREVIEW("拖动准备完成"), MOVE("已开始拖动"),
+        MENU("已显示目标菜单"), HIGHLIGHT("已高亮目标"), UP("收到松手"),
+        NO_DRAG("小窗出现后未拖动足够距离"), NO_MENU("松手时菜单未展开"),
+        NO_TARGET("松手前未选中目标"), LEFT_TARGET("松手时已离开原目标"),
+        DROP("松手时仍命中已选目标"), CANCEL("拖动被取消"),
+        WINDOW_GONE("原窗口移除"), OTHER_APP("检测到其他来源的窗口事件"),
+        STAGING("等待图片准备"), IMAGE_FAILED("图片准备失败"), TIMEOUT("图片准备超时"),
+        ABANDONED("已取消等待图片"), ACTION("已请求执行操作"), FAILED("操作失败"),
+        COPIED("已复制"), SAVED("已保存"), OPEN_REQUESTED("已请求打开目标"),
+        END("长按结束"),
+    }
+
+    data class Entry(
+        val time: Long,
+        val step: Step,
+        val number: Long = 0,
+        val elapsed: Long = 0,
+        val outcome: HoldDiagnostics.Outcome? = null,
+    ) {
+        fun line(): String {
+            val prefix = DateFormat.format("MM-dd HH:mm:ss", time)
+            val detail = if (number > 0) " #$number +${elapsed}ms" else ""
+            return "$prefix$detail  ${outcome?.message ?: step.label}"
+        }
+
+        fun encode() = "$time ${step.name} $number $elapsed ${outcome?.name ?: "-"}"
+    }
+
+    private val history = MutableStateFlow<List<Entry>>(emptyList())
+    val entries = history.asStateFlow()
+    private var preferences: SharedPreferences? = null
+    private var observer: Job? = null
+    private var generation = 0L
+    private var sequence = 0L
+
+    @Synchronized
+    fun configure(context: Context, enabled: Boolean) {
+        if (!enabled) {
+            observer?.cancel()
+            observer = null
+            if (preferences != null) clear()
+            preferences = null
+            return
+        }
+        if (preferences != null) return
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences("hold_diagnostics", Context.MODE_PRIVATE)
+        preferences = prefs
+        history.value = prefs.getString("history", null).orEmpty().lines().takeLast(LIMIT).mapNotNull { line ->
+            val fields = line.split(' ')
+            if (fields.size != 5) return@mapNotNull null
+            runCatching {
+                Entry(
+                    fields[0].toLong(), Step.valueOf(fields[1]), fields[2].toLong(), fields[3].toLong(),
+                    fields[4].takeUnless { it == "-" }?.let { HoldDiagnostics.Outcome.valueOf(it) },
+                )
+            }.getOrNull()
+        }
+        sequence = history.value.maxOfOrNull { it.number } ?: 0L
+        record(Step.START)
+        val input = AccessibilityRuntimeStatus.input.value
+        record(if (input.connected) Step.BOUND else Step.INITIAL_OFFLINE)
+        if (input.connected) inputChanged(input)
+        val initialGeneration = generation
+        observer = CoroutineScope(Dispatchers.IO).launch {
+            var initial = true
+            AccessibilityRuntimeStatus.observeServiceSwitch(app).collect { enabledNow ->
+                synchronized(this@HoldLog) {
+                    if (observer !== coroutineContext[Job]) return@collect
+                    // Do not restore the startup snapshot if Clear won the race with the first read.
+                    if (initial) {
+                        initial = false
+                        if (initialGeneration != generation) return@collect
+                    }
+                    record(when (enabledNow) {
+                        true -> Step.SWITCH_ON
+                        false -> Step.SWITCH_OFF
+                        null -> Step.SWITCH_UNKNOWN
+                    })
+                }
+            }
+        }
+    }
+
+    fun inputChanged(input: AccessibilityRuntimeStatus.Input) = record(when {
+        input.receivedDown -> Step.FIRST_DOWN
+        input.listening -> Step.INPUT_READY
+        else -> Step.INPUT_STOP
+    })
+
+    @Synchronized
+    fun clear() {
+        generation++
+        history.value = emptyList()
+        preferences?.edit { clear() }
+        HoldDiagnostics.reset()
+    }
+
+    @Synchronized
+    fun record(step: Step) {
+        if (preferences != null) append(Entry(System.currentTimeMillis(), step))
+    }
+
+    private fun append(entry: Entry) {
+        val prefs = preferences ?: return
+        val next = (history.value + entry).takeLast(LIMIT)
+        history.value = next
+        prefs.edit { putString("history", next.joinToString("\n") { it.encode() }) }
+    }
+
+    @Synchronized
+    fun begin(start: Long): Trace? = if (preferences != null) Trace(generation, start) else null
+
+    class Trace(private val epoch: Long, private val start: Long) {
+        var number = 0L
+            private set
+        private val seen = mutableSetOf<Step>()
+
+        fun isCurrent(): Boolean = synchronized(HoldLog) { epoch == generation && preferences != null }
+
+        // At most one entry per milestone, even if the pointer re-enters a target many times.
+        fun note(step: Step, outcome: HoldDiagnostics.Outcome? = null) = synchronized(HoldLog) {
+            if (isCurrent() && seen.add(step)) {
+                if (number == 0L) number = ++sequence
+                append(Entry(System.currentTimeMillis(), step, number, SystemClock.uptimeMillis() - start, outcome))
+            }
+        }
+    }
+
+    fun report(context: Context): String {
+        val snapshot = entries.value
+        val exit = LastAppExit.read(context)
+        val switch = when (AccessibilityRuntimeStatus.isServiceEnabled(context)) {
+            true -> "开"
+            false -> "关"
+            null -> "未知"
+        }
+        val input = AccessibilityRuntimeStatus.input.value
+        return buildString {
+            appendLine("HyperDragShare ${BuildConfig.VERSION_NAME} · Android API ${Build.VERSION.SDK_INT}")
+            appendLine("导出时  系统开关 $switch")
+            appendLine("服务连接 ${input.connected} · 输入就绪 ${input.listening} · 收到按下 ${input.receivedDown}")
+            if (exit != null) appendLine("上次进程退出  ${DateFormat.format("MM-dd HH:mm:ss", exit.time)}  ${exit.reason}")
+            appendLine("仅记录本应用运行期间观察到的状态。请求打开目标不代表对方已收到内容。")
+            snapshot.forEach { appendLine(it.line()) }
+        }
+    }
+
+    @Throws(IOException::class)
+    fun export(context: Context, destination: Uri) {
+        val epoch = synchronized(this) {
+            checkNotNull(preferences)
+            generation
+        }
+        val report = report(context)
+        val output = context.contentResolver.openOutputStream(destination, "wt") ?: throw IOException()
+        output.bufferedWriter().use {
+            synchronized(this) { check(preferences != null && generation == epoch) }
+            it.write(report)
+        }
+    }
+}

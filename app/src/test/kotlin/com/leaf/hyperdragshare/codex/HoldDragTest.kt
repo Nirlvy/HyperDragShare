@@ -77,7 +77,7 @@ class HoldDragTest {
     }
 
     @Test
-    fun originalImageSurvivesMenuButNeverShowsBeforeThreeSeconds() = with(Contact()) {
+    fun originalImageSurvivesMenuButNeverShowsBeforeTwoSeconds() = with(Contact()) {
         event(ACTION_DOWN)
         advance(249)
         event(ACTION_MOVE, 3f, -4f)
@@ -91,11 +91,11 @@ class HoldDragTest {
         window("example.app")
         assertFalse(origin.freeze(id, scene, now, "example.app"))
         event(ACTION_MOVE, 5f, 4f)
-        advance(2999)
+        advance(1999)
         assertEquals(1, sampled)
         assertEquals(0, presented)
         assertFalse(detector.beginDragging(id))
-        advance(3000)
+        advance(2000)
         assertTrue(detector.isDragging(id))
         assertEquals(1, presented)
         assertFalse(frame.isRecycled)
@@ -115,7 +115,7 @@ class HoldDragTest {
                 val frame = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
                 freeze(CapturedContent.image(frame, "example.app", null, true))
                 val late = timer!!
-                advance(if (reason == "move") 2499 else 2999)
+                advance(if (reason == "move") 1499 else 1999)
                 when (reason) {
                     "up" -> event(ACTION_UP)
                     "cancel" -> event(ACTION_CANCEL)
@@ -125,7 +125,7 @@ class HoldDragTest {
                     "new" -> event(ACTION_DOWN)
                     "pause" -> enabled = false
                 }
-                advance(3000)
+                advance(2000)
                 late.run()
                 assertTrue(reason, frame.isRecycled)
                 assertEquals(reason, 1, releases)
@@ -138,7 +138,7 @@ class HoldDragTest {
     @Test
     fun aLatePullWithoutAFrozenTargetStillCancels() = with(Contact()) {
         arm()
-        advance(2800)
+        advance(1800)
         event(ACTION_MOVE, 20f)
         assertFalse(detector.isCapturing(id))
     }
@@ -149,17 +149,17 @@ class HoldDragTest {
             with(Contact()) {
                 arm()
                 freeze()
-                advance(2500)
+                advance(1500)
                 event(ACTION_MOVE, 22f, 18f)
                 assertTrue(detector.isCapturing(id))
                 assertEquals(0, presented)
-                advance(2999)
+                advance(1999)
                 when (reason) {
                     "lift" -> event(ACTION_UP)
                     "switch" -> window("other.app")
                     "cancel" -> event(ACTION_CANCEL)
                 }
-                advance(3000)
+                advance(2000)
                 assertEquals(0, presented)
                 assertEquals(1, releases)
             }
@@ -174,7 +174,7 @@ class HoldDragTest {
         window("example.app")
         assertFalse(origin.freeze(id, scene, now, "example.app"))
         assertFalse(HoldOrigin(1, 0, 0).canSample(1, 0, 751))
-        advance(3000)
+        advance(2000)
         detector.afterIntent(id, onDiscard = { releases++ }) { error("stale content") }
         assertEquals(1, releases)
         assertFalse(detector.beginDragging(id))
@@ -185,10 +185,10 @@ class HoldDragTest {
         event(ACTION_DOWN)
         advance(358)
         freeze()
-        assertEquals(3000L, due)
-        now = 3001
+        assertEquals(2000L, due)
+        now = 2001
         event(ACTION_MOVE, 60f)
-        advance(3012)
+        advance(2012)
         assertEquals(1, presented)
         assertEquals(160f, detector.latestX(), 0f)
     }
@@ -208,7 +208,7 @@ class HoldDragTest {
         freeze()
         staleConfirm.run()
         assertEquals(0, presented)
-        advance(3250)
+        advance(2250)
         assertEquals(1, presented)
         assertEquals(1, releases)
     }

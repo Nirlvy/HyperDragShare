@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.12`，`versionCode 97`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.13`，`versionCode 98`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -116,14 +116,14 @@
     退出码 255），`am startservice` 只作为第二次尝试；两条路都失败时不要再等上报超时。框架 binder 已经回答的检测项要立即填进卡片，
     不能让整张卡片等满握手超时。
 
-17. 只有完整长按 3 秒才能显示预览。预取等待期不得锁背景、注册近手传感器、
+17. 只有完整长按 2 秒才能显示预览。预取等待期不得锁背景、注册近手传感器、
     查询分享目标或暂存 PNG。UP/CANCEL 不可触发
     新预览。冷启动接管已按下的手指时保留原起点，真实的新 DOWN 必须丢弃旧内容。暂停期间保留
     激活检测与输入源，按截止时间恢复，不能读取新的无障碍内容。
 
 18. 应用规则只收紧内容开关，不绕过系统黑名单。等待来源识别期间不得弹窗或阻止背景触摸。
     控制中心磁贴与主页共用暂停截止时间。开关关闭或服务未连接时，点按磁贴只前往系统设置，不改暂停时间。
-    系统无障碍开关全程只读，不要用 Root 在后台恢复授权。回归见 `AccessibilityHealthTest`、`DragShareTileServiceTest`。
+    手动重连只允许在读取器重试耗尽且服务仍连接时发起一次。系统无障碍开关全程只读，不要用 Root 在后台恢复授权。回归见 `AccessibilityHealthTest`、`DragShareTileServiceTest`。
 
 19. 先过滤隐藏入口，再依次应用图文排序、固定与最近使用。缓存只保留应用元数据和图标工厂。
     文字推荐仅做本地判断，必须等用户选中并松手后才交给其他应用。最近记录只保存组件名。
@@ -132,15 +132,15 @@
     识图扫码与暂存共用半屏结果界面，按旧隐藏设置分别控制本机识别项。命中网页须明确点按才能打开。
     回归见 `MenuViewportTest`、`PickerTargetsTest`、`ActionIconTest` 和 `ImageRecognitionTest`。
 
-20. 新装和升级只保留长按 3 秒。旧手势、来源及时间设置不能改变触发方式。按应用的 EDGE、DRAG 规则
+20. 新装和升级只保留长按 2 秒。旧手势、来源及时间设置不能改变触发方式。按应用的 EDGE、DRAG 规则
     恢复为跟随全局，保留禁用与图文限制。识别图片文件名时保留正文、链接和独立文字的优先级。
-    图片及视频仅取边界明确的局部。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
+    只取边界明确的图像。命中明确播放器时不截取、不回退到 OCR，也不声明接管原应用手势。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
     和 `QuickDragTest`。暂存、扫码、自定义动作分别见 `ShelfStoreTest`、`LocalScannerTest`、
     `ScanWebLinkTest` 和 `CustomActionsTest`。
 
 21. 预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
-    满 3 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
-    仅在原内容已锁定且稳定按住 2.5 秒后允许提前起拖，确认时间仍为 3 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
+    满 2 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
+    仅在原内容已锁定且稳定按住 1.5 秒后允许提前起拖，确认时间仍为 2 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
     已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。
     按窗口类型、编号及焦点区分预览和临时浮层。仅中断反馈时保留已确认拖动。服务解绑与销毁必须清理输入。
     丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
@@ -209,7 +209,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 319 个单元测试。半屏布局与结果切换见 `ScanSheetTest`，使用 API 35 的合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 338 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 
@@ -225,7 +225,7 @@ signingInfoFile=signing/qianming.txt
 经 R8 压缩且已签名的 APK，输出为 `app\build\outputs\apk\release\app-release.apk`。
 云端由 `.github/workflows/release.yml` 在主线推送后正式发布。测试和 Gradle 构建不使用签名凭据。签名步骤单独从本仓库四项 Secrets 取值并运行 `apksigner`，检查证书、包名、模块入口和作用域后仅发布一个签名 APK。维护 `docs/releases/v<版本号>.md` 作为更新说明。不得用调试包替代正式包，也不要覆盖旧版本的标签。
 
-Debug 默认关闭。关闭时停用额外诊断、日志写入和分享结果探测，清空最近一次长按记录。经本轮授权的实机排查可在设置中打开 Debug，先看首页检测项和最近一次长按。选择系统日志时可用以下命令。
+Debug 默认关闭。关闭时停用额外诊断、日志写入和分享结果探测，清空最近一次长按及私有排查记录。`HoldLog` 只记录固定阶段、匿名编号和计时，系统开关观察随 Debug 停止。不要把详细日志混入排查导出。经本轮授权的实机排查可在设置中打开 Debug，先看首页检测项和最近一次长按。选择系统日志时可用以下命令。
 
 ```powershell
 adb logcat -v time | Select-String "DragShare|AndroidRuntime"

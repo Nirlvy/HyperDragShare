@@ -3,9 +3,15 @@ package com.leaf.hyperdragshare.codex
 import android.graphics.Rect
 
 internal object HoldMediaRegion {
-    private val mediaLabel = Regex(
-        """^(?:image|photo|picture|(?:embedded\s+)?video|图片|图像|照片|视频)(?:$|[\s:：,，.。;；(（—-])""",
-        RegexOption.IGNORE_CASE,
+    private const val LABEL_END = """(?:$|[\s:：,，.。;；(（—-])"""
+    private val imageLabel = Regex("^(?:image|photo|picture|图片|图像|照片)$LABEL_END", RegexOption.IGNORE_CASE)
+    private val videoLabel = Regex("""^(?:(?:embedded\s+)?video|视频)$LABEL_END""", RegexOption.IGNORE_CASE)
+    private val playerLabel = Regex("""^(?:video\s+player|视频播放器)$LABEL_END""", RegexOption.IGNORE_CASE)
+    private val playerIds = setOf(
+        "videoview", "videosurface", "videosurfaceview", "videotexture", "videotextureview",
+        "videoplayer", "videoplayerview", "videoplayercontainer", "videoplayerlayout", "videoplayersurface",
+        "player", "playerview", "playersurface", "playersurfaceview", "playercontainer",
+        "exoplayerview", "exocontentframe", "exosurface",
     )
     // Some custom and Compose image tiles expose a filename as their only accessible label.
     private val imageFile = Regex(
@@ -34,6 +40,9 @@ internal object HoldMediaRegion {
         ) return AccessibilityCandidateSelector.Selection(null)
 
         val hits = nodes.filter { it.visible && it.bounds.hits(x, y) }
+        // Accessibility snapshots lack reliable z-order within a window. A player shields
+        // overlapping nodes as well. An explicit rejection also prevents an OCR fallback.
+        if (hitsPlayer(hits)) return AccessibilityCandidateSelector.Selection(null, videoBlocked = true)
         val screenArea = screen.area()
         val media = hits.mapNotNull { node ->
             val bounds = Rect(node.bounds)
@@ -90,19 +99,41 @@ internal object HoldMediaRegion {
         )
     }
 
+    private fun hitsPlayer(hits: List<AccessibilityNodeSnapshot>): Boolean {
+        var surface = false
+        var video = false
+        for (node in hits) {
+            val name = node.className.orEmpty().substringAfterLast('.')
+            if (name.endsWith("VideoView") || name.endsWith("PlayerView") ||
+                name.endsWith("VideoSurfaceView") || name.endsWith("VideoTextureView")
+            ) return true
+            if (node.isControl() || name.endsWith("TextView") || name.endsWith("ImageView") || name == "Image") continue
+            val id = node.viewId?.substringAfterLast('/')?.replace("_", "")?.lowercase()
+            if (id != null && id in playerIds) return true
+            val label = node.contentDescription.orEmpty().trimStart()
+            if (playerLabel.containsMatchIn(label)) return true
+            // A player can expose a generic surface and put its video label on the parent.
+            // Either clue on its own also occurs on still images and feed thumbnails.
+            if (name.endsWith("SurfaceView") || name.endsWith("TextureView")) surface = true
+            if (videoLabel.containsMatchIn(label)) video = true
+        }
+        return surface && video
+    }
+
     private fun AccessibilityNodeSnapshot.mediaEvidence(bounds: Rect, density: Float, screenArea: Long): Evidence? {
         if (password || isControl()) return null
         val name = className.orEmpty().substringAfterLast('.')
-        if (name == "Image" || name.endsWith("ImageView") || name.endsWith("VideoView") ||
+        if (name == "Image" || name.endsWith("ImageView") ||
             name.endsWith("TextureView") || name.endsWith("SurfaceView")
         ) return Evidence.ROLE
         val card = name == "View" || name == "ViewGroup" ||
             name.endsWith("Layout") || name.endsWith("CardView")
-        if (card && (leaf || text.isNullOrBlank()) && (
-                mediaLabel.containsMatchIn(contentDescription.orEmpty().trimStart()) ||
-                    mediaId.containsMatchIn(viewId.orEmpty().substringAfterLast('/'))
-                )
-        ) return Evidence.LABEL_OR_ID
+        if (card && (leaf || text.isNullOrBlank())) {
+            val label = contentDescription.orEmpty().trimStart()
+            if (imageLabel.containsMatchIn(label) || videoLabel.containsMatchIn(label) ||
+                mediaId.containsMatchIn(viewId.orEmpty().substringAfterLast('/'))
+            ) return Evidence.LABEL_OR_ID
+        }
 
         val shortSide = minOf(bounds.width(), bounds.height())
         val longSide = maxOf(bounds.width(), bounds.height())

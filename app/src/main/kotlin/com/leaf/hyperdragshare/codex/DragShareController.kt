@@ -41,10 +41,13 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.leaf.hyperdragshare.codex.HoldLog.Step
 
 internal class DragShareController(
     private val context: Context,
     policy: OverlayWindowPolicy?,
+    private val stageImage: (Context?, Bitmap?, ImageStagingClient.Callback) -> Unit = ImageStagingClient::stage,
+    private val saveImage: (Context?, Bitmap?) -> Uri = LocalImageSaver::save,
 ) {
     private val windowManager: WindowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -121,16 +124,7 @@ internal class DragShareController(
         }
     }
 
-    private val pendingLaunchTimeout: Runnable = Runnable {
-        val stalled = session
-        if (stalled != null && stalled.pendingTarget != null) {
-            stalled.pendingTarget = null
-            stalled.cancelled = true
-            log("pending share timed out before the image was ready")
-            showToast("图片准备失败")
-        }
-        discardPendingLaunch()
-    }
+    private var pendingLaunchTimeout: Runnable? = null
 
     @Volatile private var active = false
     @Volatile private var destroyed = false
@@ -211,7 +205,15 @@ internal class DragShareController(
     private var circleMenuParams: WindowManager.LayoutParams? = null
     private var shareTargets: List<ShareTarget> = ArrayList()
     private var selectedTarget: ShareTarget? = null
+        set(value) {
+            if (field == null && value != null && menuShown) session?.trace?.note(Step.HIGHLIGHT)
+            field = value
+        }
     private var menuShown = false
+        set(value) {
+            if (!field && value) session?.trace?.note(Step.MENU)
+            field = value
+        }
     private var sensorManager: SensorManager? = null
     private var nearHandSensor: Sensor? = null
     private var nearHandSensorRegistered = false
@@ -270,6 +272,7 @@ internal class DragShareController(
         val payload: CapturedContent,
         var x: Float,
         var y: Float,
+        val trace: HoldLog.Trace?,
         val stillDown: () -> Boolean,
     ) {
         var latestX = x
@@ -306,6 +309,7 @@ internal class DragShareController(
         initialY: Float,
         loadedSettings: DragShareSettings?,
         expectedContact: Any? = contact,
+        trace: HoldLog.Trace? = null,
         stillDown: () -> Boolean = { true },
     ) {
         if (content == null) {
@@ -319,7 +323,7 @@ internal class DragShareController(
                 content.recycleIfOwned()
                 return@runOnMain
             }
-            showOnMain(content, initialX, initialY, loadedSettings, expectedContact, stillDown)
+            showOnMain(content, initialX, initialY, loadedSettings, expectedContact, trace, stillDown)
         }
     }
 
@@ -467,6 +471,7 @@ internal class DragShareController(
         requestedInitialY: Float,
         loadedSettings: DragShareSettings?,
         expectedContact: Any?,
+        trace: HoldLog.Trace?,
         stillDown: () -> Boolean,
     ) {
         if (hasGesture()) {
@@ -506,7 +511,7 @@ internal class DragShareController(
             return
         }
         sessionContact = expectedContact
-        val waiting = PendingPreview(payload, requestedInitialX, requestedInitialY, stillDown)
+        val waiting = PendingPreview(payload, requestedInitialX, requestedInitialY, trace, stillDown)
         pending = waiting
         pendingPortalHostFloatWindowSuppression = false
         refreshFallbackTimeout()
@@ -523,7 +528,7 @@ internal class DragShareController(
         val rule = AppRule.resolve(settings, source)
         // Keep the host suppressed until UP, even if a per-app rule rejects this content.
         if (!rule.allows(waiting.payload.isImage())) return
-        // The service has already confirmed the three-second hold. Nothing else arms this preview.
+        // The service has already confirmed the two-second hold. Nothing else arms this preview.
         trigger = if (portal) settings.previewTrigger else DragShareSettings.PREVIEW_IMMEDIATE
         waiting.ready = true
         if (trigger == DragShareSettings.PREVIEW_EDGE) refreshDisplayGeometry()
@@ -591,7 +596,7 @@ internal class DragShareController(
             return
         }
         try {
-            session = Session(payload)
+            session = Session(payload, waiting.trace)
             refreshDisplayGeometry()
             createPreview(payload)
             createGlow()
@@ -613,6 +618,7 @@ internal class DragShareController(
                 windowManager.addView(previewView, previewParams)
             }
             active = true
+            waiting.trace?.note(Step.ATTACHED)
             pending = null
             armedEdge = null
             if (settings.hapticFeedback) {
@@ -676,16 +682,19 @@ internal class DragShareController(
         )
 
         if (payload.isImage()) {
-            val stagedSession = session
-            ImageStagingClient.stage(
+            val stagedSession = session ?: return
+            stageImage(
                 context,
                 payload.bitmap,
                 object : ImageStagingClient.Callback {
+                    private fun awaitingResult() =
+                        !destroyed && session === stagedSession && !stagedSession.cancelled &&
+                            !stagedSession.stagingFailed && stagedSession.stagedUri == null
+
                     override fun onStaged(staged: Uri?) {
+                        if (staged == null) return onFailure(null)
                         mainHandler.post {
-                            if (destroyed || stagedSession == null || stagedSession.cancelled) {
-                                return@post
-                            }
+                            if (!awaitingResult()) return@post
                             stagedSession.stagedUri = staged
                             stagedSession.stagedAtUptime = SystemClock.uptimeMillis()
                             log(
@@ -703,13 +712,12 @@ internal class DragShareController(
 
                     override fun onFailure(error: Throwable?) {
                         mainHandler.post {
-                            if (!destroyed && stagedSession != null && !stagedSession.cancelled) {
-                                log("image staging failed", error)
-                                if (stagedSession.pendingTarget != null) {
-                                    stagedSession.pendingTarget = null
-                                    discardPendingLaunch()
-                                    showToast("图片准备失败")
-                                }
+                            if (!awaitingResult()) return@post
+                            stagedSession.stagingFailed = true
+                            log("image staging failed", error)
+                            if (stagedSession.pendingTarget != null) {
+                                discardPendingLaunch(stagedSession, Step.IMAGE_FAILED)
+                                showToast("图片准备失败")
                             }
                         }
                     }
@@ -1230,7 +1238,7 @@ internal class DragShareController(
         val previewPoint = session?.holdPreviewPoint
         if (previewPoint != null) {
             if (action == MotionEvent.ACTION_UP) {
-                cancelGestureOnMain()
+                cancelGestureOnMain(Step.NO_DRAG)
                 return
             }
             if (action == MotionEvent.ACTION_MOVE) {
@@ -1244,6 +1252,7 @@ internal class DragShareController(
                     updatePreviewPosition(x, y)
                     return
                 }
+                session?.trace?.note(Step.MOVE)
                 session?.holdPreviewPoint = null
                 // The hold and post-preview motion already establish intent. Starting near
                 // an edge must not require a second displacement towards that same edge.
@@ -1276,8 +1285,14 @@ internal class DragShareController(
         if (action == MotionEvent.ACTION_UP && !portal) {
             // A final UP can clear a highlight, but must never open a menu or pick a new target.
             val highlighted = selectedTarget
-            if (menuShown) updateSelectedTarget(x, y)
+            if (menuShown && highlighted != null) updateSelectedTarget(x, y)
             val confirmed = menuShown && highlighted != null && selectedTarget === highlighted
+            session?.trace?.note(when {
+                confirmed -> Step.DROP
+                !menuShown -> Step.NO_MENU
+                highlighted == null -> Step.NO_TARGET
+                else -> Step.LEFT_TARGET
+            })
             finishGestureOnMain(confirmed, beforeFinish)
             return
         }
@@ -1888,10 +1903,15 @@ internal class DragShareController(
                 finished.stagedUri != null
             ) {
                 launchShare(finished, target)
+            } else if (finished.stagingFailed) {
+                finished.trace?.note(Step.IMAGE_FAILED)
+                finished.cancelled = true
+                showToast("图片准备失败")
             } else {
+                finished.trace?.note(Step.STAGING)
                 finished.pendingTarget = target
                 // The staged PNG is not ready yet, so the launch has to outlive these windows.
-                keepOverlayForPendingLaunch()
+                keepOverlayForPendingLaunch(finished)
                 showToast("正在准备图片")
             }
         } else if (finished != null && finished.pendingTarget == null) {
@@ -1910,6 +1930,8 @@ internal class DragShareController(
         }
         val staged = if (!finished.payload.isImage()) {
             "n/a"
+        } else if (finished.stagingFailed) {
+            "failed"
         } else if (finished.stagedUri == null) {
             "pending"
         } else {
@@ -1933,8 +1955,7 @@ internal class DragShareController(
         return bitmap.width.toString() + "x" + bitmap.height
     }
 
-    private fun keepOverlayForPendingLaunch() {
-        discardPendingLaunch()
+    private fun keepOverlayForPendingLaunch(owner: Session) {
         try {
             val anchor = View(context)
             windowManager.addView(anchor, overlayParams(1, 1, "drag-share-pending"))
@@ -1942,11 +1963,26 @@ internal class DragShareController(
         } catch (error: Throwable) {
             log("unable to park an overlay for the pending share", error)
         }
-        mainHandler.postDelayed(pendingLaunchTimeout, PENDING_LAUNCH_TIMEOUT_MS)
+        val timeout = Runnable {
+            if (destroyed || session !== owner || owner.pendingTarget == null) return@Runnable
+            discardPendingLaunch(owner, Step.TIMEOUT)
+            log("pending share timed out before the image was ready")
+            showToast("图片准备失败")
+        }
+        pendingLaunchTimeout = timeout
+        mainHandler.postDelayed(timeout, PENDING_LAUNCH_TIMEOUT_MS)
     }
 
-    private fun discardPendingLaunch() {
-        mainHandler.removeCallbacks(pendingLaunchTimeout)
+    private fun discardPendingLaunch(owner: Session? = session, reason: Step = Step.ABANDONED) {
+        if (session !== owner) return
+        // Replacing the preview retires the old drop even if its encoder is still running.
+        if (owner?.pendingTarget != null) {
+            owner.trace?.note(reason)
+            owner.pendingTarget = null
+            owner.cancelled = true
+        }
+        pendingLaunchTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingLaunchTimeout = null
         val anchor = pendingLaunchAnchor
         pendingLaunchAnchor = null
         if (anchor != null) {
@@ -1958,7 +1994,7 @@ internal class DragShareController(
         }
     }
 
-    private fun cancelGestureOnMain() {
+    private fun cancelGestureOnMain(reason: Step = Step.CANCEL) {
         discardPendingPreview()
         if (!active) {
             return
@@ -1969,6 +2005,7 @@ internal class DragShareController(
         removeGestureViews(true)
         val current = session
         if (current != null && current.pendingTarget == null) {
+            current.trace?.note(reason)
             current.cancelled = true
         }
     }
@@ -1986,15 +2023,18 @@ internal class DragShareController(
         try {
             launchShare(pendingSession, target)
         } finally {
-            discardPendingLaunch()
+            discardPendingLaunch(pendingSession)
         }
     }
     private fun launchShare(shareSession: Session, target: ShareTarget) {
+        val trace = shareSession.trace
+        trace?.note(Step.ACTION)
         val key = target.key().orEmpty()
         if (key.startsWith(CustomActions.PREFIX)) {
             val ok = runCatching {
                 CustomActions.launch(context, settings.customActions, key, shareSession.payload.text.orEmpty())
             }.getOrDefault(false)
+            trace?.note(if (ok) Step.OPEN_REQUESTED else Step.FAILED)
             if (!ok) showToast("无法打开自定义动作")
             shareSession.cancelled = true
             return
@@ -2002,7 +2042,9 @@ internal class DragShareController(
         if (key == QuickMenu.MORE || key in DropTools.keys) {
             try {
                 MoreTargets.open(context, shareSession.payload.text, shareSession.stagedUri, key)
+                trace?.note(Step.OPEN_REQUESTED)
             } catch (_: Exception) {
+                trace?.note(Step.FAILED)
                 showToast("无法打开" + target.label)
             }
             shareSession.cancelled = true
@@ -2011,18 +2053,20 @@ internal class DragShareController(
         target.suggestion?.let { action ->
             try {
                 if (action.kind == SuggestedAction.Kind.COPY_LINK) {
-                    copyToClipboard(CapturedContent.text(action.value, null, null), null)
+                    copyToClipboard(CapturedContent.text(action.value, null, null), null, trace)
                 } else {
                     context.startActivity(requireNotNull(action.intent()))
+                    trace?.note(Step.OPEN_REQUESTED)
                 }
             } catch (_: Exception) {
+                trace?.note(Step.FAILED)
                 showToast("无法使用" + action.kind.label)
             }
             shareSession.cancelled = true
             return
         }
         if (target.isSaveToLocal()) {
-            saveImageLocally(shareSession.payload.bitmap)
+            saveImageLocally(shareSession.payload.bitmap, trace)
             shareSession.cancelled = true
             return
         }
@@ -2032,12 +2076,13 @@ internal class DragShareController(
             copyToClipboard(
                 shareSession.payload,
                 publishSharedCopy(shareSession) ?: shareSession.stagedUri,
+                trace,
             )
             shareSession.cancelled = true
             return
         }
         if (target.isTextSegmentation()) {
-            openTextSegmentation(shareSession.payload.text)
+            openTextSegmentation(shareSession.payload.text, trace)
             shareSession.cancelled = true
             return
         }
@@ -2045,7 +2090,7 @@ internal class DragShareController(
             log("drop target=" + target.component?.flattenToShortString())
             val staged = shareSession.stagedUri
             val shared = publishSharedCopy(shareSession)
-            ShareLauncher.launch(
+            val opened = ShareLauncher.launch(
                 context,
                 shareSession.payload,
                 target,
@@ -2053,7 +2098,9 @@ internal class DragShareController(
                 staged,
                 dragShareToast,
             )
+            trace?.note(if (opened) Step.OPEN_REQUESTED else Step.FAILED)
         } catch (error: Throwable) {
+            trace?.note(Step.FAILED)
             log("share launch failed", error)
         }
         shareSession.cancelled = true
@@ -2072,7 +2119,7 @@ internal class DragShareController(
         return ImageStagingClient.publishShared(context, staged)
     }
 
-    private fun copyToClipboard(payload: CapturedContent?, stagedImage: Uri?) {
+    private fun copyToClipboard(payload: CapturedContent?, stagedImage: Uri?, trace: HoldLog.Trace?) {
         val image = payload != null && payload.isImage()
         try {
             val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -2095,16 +2142,19 @@ internal class DragShareController(
                 clip = ClipData.newPlainText("drag-share-text", text)
             }
             clipboard.setPrimaryClip(clip)
+            trace?.note(Step.COPIED)
             log("copied " + (if (image) "image" else "text") + " to clipboard")
             showToast(if (image) "图片已复制到剪贴板" else "文字已复制到剪贴板")
         } catch (error: Throwable) {
+            trace?.note(Step.FAILED)
             log("clipboard copy failed", error)
             showToast(if (image) "复制图片失败" else "复制文字失败")
         }
     }
 
-    private fun openTextSegmentation(text: String?) {
+    private fun openTextSegmentation(text: String?, trace: HoldLog.Trace?) {
         if (text == null || text.trim { it <= ' ' }.isEmpty()) {
+            trace?.note(Step.FAILED)
             showToast("没有可分词的文字")
             return
         }
@@ -2116,25 +2166,30 @@ internal class DragShareController(
             )
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
+            trace?.note(Step.OPEN_REQUESTED)
             log("opened text segmentation")
         } catch (error: Throwable) {
+            trace?.note(Step.FAILED)
             log("open text segmentation failed", error)
             showToast("无法打开文本分词")
         }
     }
 
-    private fun saveImageLocally(bitmap: Bitmap?) {
+    private fun saveImageLocally(bitmap: Bitmap?, trace: HoldLog.Trace?) {
         if (bitmap == null || bitmap.isRecycled) {
+            trace?.note(Step.FAILED)
             showToast("保存图片失败")
             return
         }
         val worker = Thread({
             try {
-                LocalImageSaver.save(context, bitmap)
+                saveImage(context, bitmap)
+                trace?.note(Step.SAVED)
                 log("saved image as PNG")
                 traceAccessibility("local save succeeded")
                 mainHandler.post { showToast("已保存到本地", android.widget.Toast.LENGTH_LONG) }
             } catch (error: Throwable) {
+                trace?.note(Step.FAILED)
                 log("local image save failed", error)
                 traceAccessibility("local save failed=" + error.javaClass.simpleName)
                 mainHandler.post { showToast("保存图片失败", android.widget.Toast.LENGTH_LONG) }
@@ -2706,9 +2761,10 @@ internal class DragShareController(
             AccessibilityTrace.record(context, message)
         }
     }
-    private class Session(val payload: CapturedContent) {
+    private class Session(val payload: CapturedContent, val trace: HoldLog.Trace?) {
         val startedAtUptime: Long = SystemClock.uptimeMillis()
         var stagedUri: Uri? = null
+        var stagingFailed: Boolean = false
         var stagedAtUptime: Long = 0L
         var pointerEvents: Int = 0
         var holdPreviewPoint: PointF? = null

@@ -45,6 +45,8 @@ class ScanSheetTest {
         // Exercise successive openings on the same display and frame clock.
         verifySheet(ScanMode.QR)
         verifySheet(ScanMode.OCR)
+        // Keep one native Compose frame clock per Android runtime across all three windows.
+        verifyHoldLogPreferences()
     }
 
     private fun verifySheet(first: ScanMode) {

@@ -18,6 +18,10 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -26,15 +30,13 @@ class DragShareAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rootReadyReporter: Runnable = object : Runnable {
         override fun run() {
+            if (!runtimeStarted || connectedService.get() !== this@DragShareAccessibilityService) return
             val source = rootTouchSource
-            val ready = runtimeStarted && source != null && source.isReady()
+            val ready = source != null && source.isReady()
             AccessibilityRuntimeStatus.setRootInputReady(ready, source?.hasReceivedDown() == true)
             if (ready != lastReportedRootReady) {
                 lastReportedRootReady = ready
                 trace("root ready=" + ready)
-            }
-            if (!runtimeStarted) {
-                return
             }
             if (ready) {
                 rootNotReadySince = 0L
@@ -48,21 +50,19 @@ class DragShareAccessibilityService : AccessibilityService() {
                     source != null
                 ) {
                     rootRestartCount++
+                    HoldLog.record(HoldLog.Step.INPUT_RETRY)
                     rootNotReadySince = now
                     DragShareLog.w(
                         TAG,
                         "restarting unavailable Root input attempt=" + rootRestartCount,
                     )
-                    // A late EOF or CANCEL from this reader must not touch the next session.
-                    rootTouchSource = null
-                    source.stop()
-                    captureSource?.cancel()
-                    startInput()
+                    restartInput(source)
                 }
             }
+            updateRetryAvailability()
             val delay = when {
                 ready -> 1_000L
-                rootRestartCount >= MAX_ROOT_RESTARTS -> ROOT_RETRY_DELAY_MILLIS
+                retriesExhausted() -> ROOT_RETRY_DELAY_MILLIS
                 else -> 400L
             }
             mainHandler.postDelayed(this, delay)
@@ -83,6 +83,7 @@ class DragShareAccessibilityService : AccessibilityService() {
     private var lastReportedRootReady = false
     private var runtimeStarted = false
     @Volatile private var rootTouchSource: RootTouchSource? = null
+    internal var startReader: (RootTouchSource) -> Unit = RootTouchSource::start
     private var controller: DragShareController? = null
     @Volatile private var captureSource: AccessibilityContentCaptureSource? = null
     private var classifierExecutor: ExecutorService? = null
@@ -90,8 +91,12 @@ class DragShareAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        connectedService.get()?.takeUnless { it === this }?.disconnect()
+        connectedService = WeakReference(this)
+        mutableRetryAvailable.value = false
         AccessibilityTrace.reset(this)
         AccessibilityRuntimeStatus.setConnected(true)
+        HoldLog.record(HoldLog.Step.BOUND)
         screenInteractive = isScreenInteractive()
         trace(
             "service connected mode=" +
@@ -168,17 +173,20 @@ class DragShareAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        HoldLog.record(HoldLog.Step.INTERRUPT)
         // Android interrupts accessibility feedback, not the authoritative touch stream.
         // Drop work that hasn't been shown yet. A confirmed drag still ends on UP/CANCEL.
         if (controller?.isActive() != true) captureSource?.cancel()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        HoldLog.record(HoldLog.Step.UNBOUND)
         disconnect()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        HoldLog.record(HoldLog.Step.DESTROYED)
         disconnect()
         super.onDestroy()
     }
@@ -187,12 +195,16 @@ class DragShareAccessibilityService : AccessibilityService() {
         unregisterSettingsObserver()
         unregisterScreenReceiver()
         stopRuntime()
-        AccessibilityRuntimeStatus.setConnected(false)
+        if (connectedService.get() === this) {
+            connectedService.clear()
+            AccessibilityRuntimeStatus.setConnected(false)
+        }
     }
 
     fun isAccessibilityCaptureEnabled(): Boolean {
         val settings = DragShareSettings.readLocal(this)
         return isAccessibilityRuntimeEnabled(settings) &&
+            (settings.imageSharingEnabled || settings.textSharingEnabled) &&
             !settings.isPaused() &&
             settings.isAccessibilityRecognitionEnabledForOrientation(
                 resources.configuration.orientation,
@@ -261,6 +273,7 @@ class DragShareAccessibilityService : AccessibilityService() {
     private fun applyMode() {
         if (isAccessibilityRuntimeEnabled()) {
             startRuntime()
+            updateRetryAvailability()
         } else {
             stopRuntime()
         }
@@ -312,21 +325,59 @@ class DragShareAccessibilityService : AccessibilityService() {
                 target.onPointerEvent(action, x, y, eventTime)
             }
         }
+        HoldLog.record(HoldLog.Step.INPUT_WAIT)
         rootTouchSource = input
-        input.start()
+        startReader(input)
+    }
+
+    private fun restartInput(source: RootTouchSource) {
+        // Invalidate the old callback before stop can emit EOF or CANCEL.
+        rootTouchSource = null
+        source.stop()
+        captureSource?.cancel()
+        startInput()
+    }
+
+    // Give the last automatic attempt (and each manual attempt) its full connection window.
+    private fun retriesExhausted(): Boolean =
+        rootRestartCount >= MAX_ROOT_RESTARTS && rootNotReadySince != 0L &&
+            SystemClock.uptimeMillis() - rootNotReadySince >= ROOT_RETRY_DELAY_MILLIS
+
+    private fun updateRetryAvailability() {
+        if (connectedService.get() !== this) return
+        val available = runtimeStarted && retriesExhausted() &&
+            AccessibilityRuntimeStatus.input.value.connected && captureSource != null &&
+            rootTouchSource?.isReady() == false && isScreenInteractive() &&
+            DragShareSettings.readLocal(this).let { isAccessibilityRuntimeEnabled(it) && !it.isPaused() }
+        if (available && !mutableRetryAvailable.value) HoldLog.record(HoldLog.Step.INPUT_FAILED)
+        mutableRetryAvailable.value = available
+    }
+
+    private fun retryCurrentInput(): Boolean {
+        updateRetryAvailability()
+        val source = rootTouchSource ?: return false
+        if (!mutableRetryAvailable.value) return false
+        HoldLog.record(HoldLog.Step.INPUT_MANUAL)
+        // A click buys one attempt. Only a ready reader resets the automatic retry budget.
+        mutableRetryAvailable.value = false
+        rootNotReadySince = SystemClock.uptimeMillis()
+        restartInput(source)
+        mainHandler.removeCallbacks(rootReadyReporter)
+        mainHandler.post(rootReadyReporter)
+        return true
     }
 
     private fun stopRuntime() {
-        if (!runtimeStarted && controller == null && rootTouchSource == null) {
+        if (connectedService.get() === this) {
+            mutableRetryAvailable.value = false
             AccessibilityRuntimeStatus.setRootInputReady(false)
-            return
         }
+        if (!runtimeStarted && controller == null && rootTouchSource == null) return
         runtimeStarted = false
         rootNotReadySince = 0L
         rootRestartCount = 0
         lastReportedRootReady = false
         mainHandler.removeCallbacks(rootReadyReporter)
-        AccessibilityRuntimeStatus.setRootInputReady(false)
         val source = captureSource
         captureSource = null
         source?.cancel()
@@ -461,11 +512,13 @@ class DragShareAccessibilityService : AccessibilityService() {
                 if (screenReceiver !== this) return
                 val action = intent?.action
                 if (Intent.ACTION_SCREEN_OFF == action) {
+                    HoldLog.record(HoldLog.Step.SCREEN_OFF)
                     screenInteractive = false
                     stopRuntime()
                 } else if (Intent.ACTION_USER_PRESENT == action ||
                     Intent.ACTION_SCREEN_ON == action
                 ) {
+                    HoldLog.record(if (action == Intent.ACTION_USER_PRESENT) HoldLog.Step.UNLOCK else HoldLog.Step.SCREEN_ON)
                     screenInteractive = isScreenInteractive()
                     applyMode()
                 }
@@ -517,6 +570,20 @@ class DragShareAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private var connectedService = WeakReference<DragShareAccessibilityService>(null)
+        private val mutableRetryAvailable = MutableStateFlow(false)
+        val retryAvailable: StateFlow<Boolean> = mutableRetryAvailable.asStateFlow()
+
+        /** Invoked by the home screen. Success means a reader was started, not a decoded touch. */
+        fun retryInput(): Boolean {
+            if (Looper.myLooper() !== Looper.getMainLooper() || !mutableRetryAvailable.value) return false
+            val service = connectedService.get() ?: run {
+                mutableRetryAvailable.value = false
+                return false
+            }
+            return service.retryCurrentInput()
+        }
+
         private const val TAG = "DragShare/Accessibility"
         private const val MAX_NODE_COUNT = 4_000
         private const val MAX_NODE_DEPTH = 64

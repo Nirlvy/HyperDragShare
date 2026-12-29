@@ -18,7 +18,7 @@ class HoldMediaRegionTest {
     fun mediaWinsOverTheEnclosingDescriptionEvenAfterAnUpgrade() {
         val post = node(Rect(8, 80, 350, 500), "android.view.ViewGroup", text = "Post caption", leaf = false)
         for (type in listOf(
-            "android.widget.ImageView", "android.widget.VideoView", "android.view.TextureView", "android.view.SurfaceView",
+            "android.widget.ImageView", "android.view.TextureView", "android.view.SurfaceView",
         )) {
             val description = "A caption for this item"
             val media = node(mediaBounds, type, description = description)
@@ -40,6 +40,43 @@ class HoldMediaRegionTest {
         }
         val card = node(mediaBounds, "androidx.cardview.widget.CardView", description = "Video: Lake view", leaf = false)
         assertMedia(mediaBounds, select(listOf(post, card)))
+    }
+
+    @Test
+    fun touchingAPlayerDoesNotFallThroughToCaptionsImagesOrOcr() {
+        val caption = node(Rect(50, 180, 330, 228), "android.widget.TextView", text = "Subtitles")
+        val photo = node(mediaBounds, "android.widget.ImageView")
+        val line = node(Rect(30, 180, 320, 228), "android.widget.FrameLayout", longClickable = true)
+        for (player in listOf(
+            node(mediaBounds, "android.widget.VideoView"),
+            node(mediaBounds, "androidx.media3.ui.PlayerView", leaf = false),
+            node(mediaBounds, "android.view.TextureView", description = "视频，00:23"),
+            node(mediaBounds, description = "视频播放器，已暂停"),
+            node(mediaBounds, description = "Video player: paused"),
+            node(mediaBounds, "android.widget.FrameLayout", viewId = "example.app:id/video_player"),
+            node(mediaBounds, "android.view.SurfaceView", viewId = "example.app:id/video_surface_view"),
+            node(mediaBounds, viewId = "example.app:id/playerView"),
+            node(Rect(0, 0, 360, 720), viewId = "example.app:id/exo_content_frame"),
+        )) {
+            for (other in listOf(caption, photo, line)) {
+                val result = select(listOf(other, player))!!
+                assertTrue(result.videoBlocked)
+                assertNull(result.candidate)
+                assertFalse(result.tryOcr)
+            }
+        }
+    }
+
+    @Test
+    fun commentsAndCoversRemainSelectableOutsideThePlayer() {
+        val player = node(Rect(0, 0, 360, 200), "android.widget.VideoView")
+        val hidden = node(mediaBounds, "android.widget.VideoView", visible = false)
+        val comment = node(Rect(20, 200, 340, 230), "android.widget.TextView", text = "视频播放器真好用")
+        assertEquals(comment.text, select(listOf(player, hidden, comment))?.candidate?.text)
+        for (id in listOf("video_thumbnail", "video_preview", "video_player_cover")) {
+            val cover = node(mediaBounds, "android.widget.ImageView", viewId = "example.app:id/$id", description = "视频")
+            assertMedia(mediaBounds, select(listOf(player, hidden, cover)))
+        }
     }
 
     @Test
@@ -77,16 +114,20 @@ class HoldMediaRegionTest {
     }
 
     @Test
-    fun aSmallerSurfaceSuppliesOnlyItsVisibleBounds() {
-        val player = node(Rect(0, 80, 360, 470), "android.widget.VideoView", leaf = false)
+    fun aSmallerSurfaceSuppliesOnlyItsVisibleBoundsOutsideAPlayer() {
+        val panel = node(Rect(0, 80, 360, 470), "android.widget.FrameLayout", leaf = false)
         val surface = node(Rect(-20, 120, 300, 340), "android.view.SurfaceView")
-        assertMedia(Rect(0, 120, 300, 340), select(listOf(player, surface)))
+        assertMedia(Rect(0, 120, 300, 340), select(listOf(panel, surface)))
         assertEquals(Rect(-20, 120, 300, 340), surface.bounds)
+        val player = node(panel.bounds, "android.widget.VideoView", leaf = false)
+        assertTrue(select(listOf(player, surface))!!.videoBlocked)
+        val card = node(panel.bounds, description = "Embedded video", leaf = false)
+        assertTrue(select(listOf(card, surface))!!.videoBlocked)
     }
 
     @Test
     fun independentTextAndControlsInsideMediaKeepTheirPriority() {
-        val media = node(mediaBounds, "android.widget.VideoView")
+        val media = node(mediaBounds, "android.widget.ImageView")
         val caption = node(Rect(60, 180, 280, 230), "android.widget.TextView", text = "Subtitles")
         val button = node(Rect(80, 180, 120, 220), "android.widget.ImageButton")
         assertEquals("Subtitles", select(listOf(media, caption))?.candidate?.text)

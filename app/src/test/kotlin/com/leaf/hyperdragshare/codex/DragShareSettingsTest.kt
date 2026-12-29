@@ -95,7 +95,7 @@ class DragShareSettingsTest {
         assertEquals(DragShareSettings.LOG_LEVEL_DISABLED, settings.logLevel)
         assertEquals(DragShareSettings.LOG_DESTINATION_SYSTEM, settings.logDestination)
         assertEquals(250L, LongPressGestureDetector.PREFETCH_MS)
-        assertEquals(3000L, LongPressGestureDetector.HOLD_DURATION_MS)
+        assertEquals(2000L, LongPressGestureDetector.HOLD_DURATION_MS)
         assertFalse(
             settings.isAccessibilityRecognitionEnabledForOrientation(
                 Configuration.ORIENTATION_LANDSCAPE,

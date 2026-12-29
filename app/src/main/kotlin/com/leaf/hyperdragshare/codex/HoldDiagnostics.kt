@@ -11,11 +11,12 @@ internal class HoldDiagnostics {
     enum class Outcome(val message: String) {
         PENDING("收到了按下事件，长按计时未完成"),
         DISABLED("识别未启动，请检查暂停状态、横屏开关和 Root 输入"),
-        SHORT("松手时还没满 3 秒，请等小窗出现再拖动"),
+        SHORT("松手时还没满 2 秒，请等小窗出现再拖动"),
         MOVED("按住时移动过远，请先保持手指不动"),
         LOOKUP("未及时完成内容识别"),
         UNSTABLE("取样前页面已变化或取样超时，未使用后出现的菜单"),
         NO_TARGET("没有找到可分享的文字或局部画面，请换一段普通正文试试"),
+        VIDEO("已避开视频播放区，长按交给原应用处理"),
         EXCLUDED("当前区域或应用规则不允许分享"),
         IMAGE("已找到图片区域，但未取得画面"),
         IMAGE_ACCESS("系统未允许无障碍取图，请检查服务是否仍已连接"),
@@ -29,9 +30,14 @@ internal class HoldDiagnostics {
         SHOWN("小窗已显示"),
     }
 
-    data class Result(val time: Long, val durationMs: Long, val outcome: Outcome)
+    data class Result(val time: Long, val durationMs: Long, val outcome: Outcome, val number: Long)
 
     private var current: Long? = null
+    private var trace: HoldLog.Trace? = null
+
+    @Synchronized
+    fun traceFor(id: Long): HoldLog.Trace? = trace.takeIf { current == id }
+
     private var startTime = 0L
     private var outcome = Outcome.PENDING
 
@@ -39,12 +45,15 @@ internal class HoldDiagnostics {
     fun start(id: Long, enabled: Boolean) {
         current = id
         startTime = SystemClock.uptimeMillis()
+        trace = HoldLog.begin(startTime)
         outcome = if (enabled) Outcome.PENDING else Outcome.DISABLED
     }
 
     @Synchronized
     fun mark(id: Long, stage: Outcome) {
-        if (id == current) outcome = stage
+        if (id != current) return
+        outcome = stage
+        if (stage == Outcome.SHOWN) trace?.note(HoldLog.Step.PREVIEW)
     }
 
     @Synchronized
@@ -54,16 +63,24 @@ internal class HoldDiagnostics {
         if (!DragShareLog.isDebugEnabled()) return
         val duration = SystemClock.uptimeMillis() - startTime
         // Going back to the app and checking the result must not replace it with a tap.
-        if (duration < 2_000L) return
+        if (duration < 1_000L) return
         val reason = when {
-            outcome == Outcome.MOVED || outcome == Outcome.SWITCHED || outcome == Outcome.DISABLED -> outcome
+            outcome == Outcome.MOVED || outcome == Outcome.SWITCHED || outcome == Outcome.DISABLED ||
+                outcome == Outcome.VIDEO -> outcome
             cancelled -> Outcome.CANCELLED
             visible -> Outcome.SHOWN
             outcome == Outcome.SHOWN -> Outcome.CANCELLED
-            duration < LongPressGestureDetector.HOLD_DURATION_MS -> Outcome.SHORT
+            duration < LongPressGestureDetector.HOLD_DURATION_MS &&
+                (outcome == Outcome.HELD || outcome == Outcome.LOOKUP || outcome == Outcome.PENDING) -> Outcome.SHORT
             else -> outcome
         }
-        last.value = Result(System.currentTimeMillis(), duration, reason)
+        val owner = trace ?: return
+        synchronized(HoldLog) {
+            if (!owner.isCurrent() || !DragShareLog.isDebugEnabled()) return
+            if (reason == Outcome.SHOWN) owner.note(HoldLog.Step.UP)
+            else owner.note(HoldLog.Step.END, reason)
+            last.value = Result(System.currentTimeMillis(), duration, reason, owner.number)
+        }
     }
 
     companion object {

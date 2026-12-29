@@ -120,6 +120,8 @@ internal class EvdevTouchParser(private val listener: Listener) {
         if (code == ABS_MT_TRACKING_ID) {
             if (value < 0) {
                 if (currentSlot == primarySlot) {
+                    // Keep the last axes of this contact before its slot is cleared or reused.
+                    if (gestureActive && !primaryLifted && hasCoordinates(primarySlot)) setLast(primarySlot)
                     primaryLifted = true
                 }
                 if (!gestureActive && trackingId[currentSlot] >= 0) {
@@ -226,6 +228,8 @@ internal class EvdevTouchParser(private val listener: Listener) {
         val primaryTracked = primarySlot >= 0 && trackingId[primarySlot] >= 0
         val buttonReleased = buttonTouchSeen && !buttonTouchDown
         if (!primaryTracked || primaryLifted || buttonReleased) {
+            // A BTN_TOUCH release can share a report with the last position. Never add a MOVE.
+            if (primaryTracked && !primaryLifted && hasCoordinates(primarySlot)) setLast(primarySlot)
             emitUp()
             if (trackedCount > 0 || (buttonTouchSeen && buttonTouchDown)) {
                 ignoreUntilAllPointersUp = true

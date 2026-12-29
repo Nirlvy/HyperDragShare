@@ -38,6 +38,27 @@ class EvdevTouchParserTest {
     }
 
     @Test
+    fun lastAxisBeforeReleaseUpdatesUpWithoutSynthesizingAnotherMove() {
+        for (button in listOf(false, true)) {
+            val frames = mutableListOf<Triple<Int, Float, Float>>()
+            val parser = EvdevTouchParser { action, x, y -> frames.add(Triple(action, x, y)) }
+            if (button) parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 1)
+            pointerDown(parser, 0, 41, 10, 20)
+            parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_POSITION_X, 80)
+            if (button) {
+                parser.consume(EvdevTouchParser.EV_KEY, EvdevTouchParser.BTN_TOUCH, 0)
+            } else {
+                parser.consume(EvdevTouchParser.EV_ABS, EvdevTouchParser.ABS_MT_TRACKING_ID, -1)
+            }
+            parser.consume(EvdevTouchParser.EV_SYN, EvdevTouchParser.SYN_REPORT, 0)
+            assertEquals(listOf(
+                Triple(MotionEvent.ACTION_DOWN, 10f, 20f),
+                Triple(MotionEvent.ACTION_UP, 80f, 20f),
+            ), frames)
+        }
+    }
+
+    @Test
     fun emitsStableDownMoveAndUp() {
         val actions: MutableList<Int> = ArrayList()
         val parser = EvdevTouchParser { action, _, _ -> actions.add(action) }

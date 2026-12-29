@@ -6,7 +6,9 @@ import android.app.Application
 class DragShareApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        DragShareLog.configure(DragShareSettings.readLocal(this))
+        val settings = DragShareSettings.readLocal(this)
+        DragShareLog.configure(settings)
+        HoldLog.configure(this, settings.debugEnabled)
         // The framework binder is delivered to the process, not to an activity, so activation
         // detection has an answer waiting the first time the home page asks for one.
         XposedServiceStatus.register()

@@ -496,7 +496,7 @@ private fun HomeActionsCard(
     }
     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp)) {
         BasicComponent(
-            title = "长按 3 秒",
+            title = "长按 2 秒",
             startAction = { OptionIcon(ActionIcon.DRAG) },
             summary = holdInstructions(settings),
         )
@@ -524,15 +524,35 @@ private fun HomeActionsCard(
                 },
             )
         }
+        val retryAvailable by DragShareAccessibilityService.retryAvailable.collectAsState()
+        if (retryAvailable && !paused && snapshot.serviceEnabled == true && snapshot.serviceConnected) {
+            ArrowPreference(
+                title = "重新连接触摸输入",
+                startAction = { OptionIcon(ActionIcon.RESTART) },
+                summary = "自动重试仍未成功。请确认已允许 Root，再点此重连。",
+                onClick = {
+                    val started = DragShareAccessibilityService.retryInput()
+                    Toast.makeText(
+                        context,
+                        if (started) "正在重新连接，请稍后轻点屏幕" else "状态已变化，请查看下方检测项",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            )
+        }
         if (settings.debugEnabled) {
             val latest by HoldDiagnostics.recent.collectAsState()
+            val history by HoldLog.entries.collectAsState()
             BasicComponent(
                 title = "最近一次长按",
+                startAction = { OptionIcon(ActionIcon.HISTORY) },
                 summary = latest?.let {
                     val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it.time))
                     val duration = "${it.durationMs / 1000}.${it.durationMs % 1000 / 100}"
-                    "$time · ${duration} 秒\n${it.outcome.message}"
-                } ?: "暂无记录。确认下方 Root 输入已收到触摸，再到其他应用按满 3 秒，松手后返回查看。",
+                    val final = history.lastOrNull { row -> row.number == it.number && it.number > 0 }
+                    val result = final?.outcome?.message ?: final?.step?.label ?: it.outcome.message
+                    "$time · ${duration} 秒\n$result"
+                } ?: "暂无记录。确认下方 Root 输入已收到触摸，再到其他应用按满 2 秒，松手后返回查看。",
             )
             var previous by remember { mutableStateOf<LastAppExit?>(null) }
             LaunchedEffect(context) {
@@ -580,6 +600,39 @@ private fun OptionIcon(icon: ActionIcon) {
 }
 
 @Composable
+internal fun HoldLogPreferences(onExport: () -> Unit) {
+    val history by HoldLog.entries.collectAsState()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    ArrowPreference(
+        title = if (expanded) "收起排查记录" else "查看最近记录",
+        startAction = { OptionIcon(ActionIcon.HISTORY) },
+        summary = "预览最近 12 条，已记录 ${history.size}/${HoldLog.LIMIT} 条。不含图文、坐标或应用名。",
+        onClick = { expanded = !expanded },
+    )
+    ArrowPreference(
+        title = "导出排查记录",
+        startAction = { OptionIcon(ActionIcon.EXPORT) },
+        summary = "保存全部排查记录和当前状态，无需切换日志位置",
+        onClick = onExport,
+    )
+    if (history.isNotEmpty()) ArrowPreference(
+        title = "清空排查记录",
+        startAction = { OptionIcon(ActionIcon.CLEAR) },
+        summary = "保留已导出的文件和详细日志",
+        onClick = { HoldLog.clear() },
+    )
+    if (expanded) {
+        Text(
+            text = history.takeLast(12).asReversed().joinToString("\n") { it.line() }
+                .ifEmpty { "暂无记录，请在其他应用长按一次。" },
+            color = MiuixTheme.colorScheme.onSurface,
+            fontSize = MiuixTheme.textStyles.body2.fontSize,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
 private fun SettingsPage(
     context: Context,
     settings: DragShareSettings,
@@ -593,6 +646,19 @@ private fun SettingsPage(
     persist: (DragShareSettings) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val exportHistory = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { destination ->
+        if (destination != null && settings.debugEnabled) coroutineScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                runCatching { HoldLog.export(context, destination) }.isSuccess
+            }
+            Toast.makeText(
+                context, if (success) "排查记录已导出" else "未能导出，请检查保存位置或 Debug 开关",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     val exportLogLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { destination ->
@@ -721,7 +787,7 @@ private fun SettingsPage(
                     )
                     SwitchPreference(
                         title = "图片分享",
-                        summary = "可分享图片，也能取可识别的视频画面",
+                        summary = "分享图片，避开可识别的视频播放区（包括暂停时）",
                         checked = settings.imageSharingEnabled,
                         onCheckedChange = { checked ->
                             persist(copySettings(settings, imageSharingEnabled = checked))
@@ -1065,9 +1131,9 @@ private fun SettingsPage(
                     SwitchPreference(
                         title = "Debug",
                         summary = if (settings.debugEnabled) {
-                            "记录运行与输入诊断，首页显示最近一次长按结果和上次进程退出原因"
+                            "请复现一次再导出。关闭会停止记录并清空应用内排查记录。"
                         } else {
-                            "开启后可查看长按失败原因和运行日志"
+                            "长按没反应或无障碍掉线时开启。首页可查看长按结果。"
                         },
                         checked = settings.debugEnabled,
                         onCheckedChange = { enabled ->
@@ -1081,8 +1147,11 @@ private fun SettingsPage(
                         },
                     )
                     if (settings.debugEnabled) {
+                        HoldLogPreferences {
+                            exportHistory.launch("HyperDragShare-${System.currentTimeMillis()}.txt")
+                        }
                         OverlayDropdownPreference(
-                            title = "日志保存位置",
+                            title = "详细日志保存位置",
                             summary = if (settings.logDestination
                                 == DragShareSettings.LOG_DESTINATION_FILE
                             ) {
@@ -1114,8 +1183,9 @@ private fun SettingsPage(
                     }
                     if (settings.debugEnabled && settings.logDestination == DragShareSettings.LOG_DESTINATION_FILE) {
                         ArrowPreference(
-                            title = "导出日志",
-                            summary = "将当前日志保存到所选位置",
+                            title = "导出详细日志",
+                            startAction = { OptionIcon(ActionIcon.EXPORT) },
+                            summary = "可能包含应用名和设备信息，反馈前请检查内容",
                             onClick = {
                                 exportLogLauncher.launch(DragShareLog.exportFileName())
                             },

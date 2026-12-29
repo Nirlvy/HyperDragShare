@@ -26,7 +26,7 @@ class LongPressGestureDetectorTest {
         val id = detector.currentGestureId()
         assertFalse(detector.beginDragging(id))
         detector.afterIntent(id) { assertTrue(detector.beginDragging(id)) }
-        now = 3000L
+        now = 2000L
         scheduler.runPending()
         detector.onPointerEvent(MotionEvent.ACTION_MOVE, 30f, 40f, 3200L)
         detector.onPointerEvent(MotionEvent.ACTION_UP, 30f, 40f, 3220L)
@@ -98,11 +98,11 @@ class LongPressGestureDetectorTest {
     }
 
     @Test
-    fun evenAnEarlyTimerMustWaitUntilThreeSeconds() = with(Press()) {
+    fun evenAnEarlyTimerMustWaitUntilTwoSeconds() = with(Press()) {
         arm()
         var count = 0
         detector.afterIntent(id) { count++ }
-        now = 2999L
+        now = 1999L
         timers.runPending()
         assertEquals(0, count)
         assertFalse(detector.beginDragging(id))
@@ -116,9 +116,9 @@ class LongPressGestureDetectorTest {
     fun turningAfterAnEarlyScrollCannotRearmTheHold() = with(Press()) {
         arm()
         event(MotionEvent.ACTION_MOVE, 0f, 15f)
-        now = 2900L
+        now = 1900L
         event(MotionEvent.ACTION_MOVE, 100f, 15f)
-        now = 3000L
+        now = 2000L
         timers.runPending()
         assertFalse(detector.beginDragging(id))
     }
@@ -159,7 +159,7 @@ class LongPressGestureDetectorTest {
         var confirmed = 0
         detector.afterIntent(id, { discarded++ }) { error("replaced payload") }
         detector.afterIntent(id, { discarded++ }) { confirmed++ }
-        now = 3000L
+        now = 2000L
         timers.runPending()
         assertEquals(1, discarded)
         assertEquals(1, confirmed)

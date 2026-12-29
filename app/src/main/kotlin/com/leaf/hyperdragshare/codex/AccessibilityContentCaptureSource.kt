@@ -34,6 +34,9 @@ internal class AccessibilityContentCaptureSource(
         if ((held.ownsWindow(removedWindow) || (held.leftSource(pkg) && !transient(held))) &&
             (gestureDetector.isCapturing(held.id) || gestureDetector.isDragging(held.id))
         ) {
+            diagnostic?.traceFor(held.id)?.note(
+                if (held.ownsWindow(removedWindow)) HoldLog.Step.WINDOW_GONE else HoldLog.Step.OTHER_APP,
+            )
             diagnostic?.mark(held.id, Outcome.SWITCHED)
             gestureDetector.cancelCapture(held.id)
         }
@@ -142,6 +145,7 @@ internal class AccessibilityContentCaptureSource(
                     } else {
                         mainHandler.post {
                             fail(gestureId, when {
+                                selection?.videoBlocked == true -> Outcome.VIDEO
                                 selection != null -> Outcome.EXCLUDED
                                 !canSample(gestureId) -> Outcome.UNSTABLE
                                 else -> Outcome.NO_TARGET
@@ -335,7 +339,10 @@ internal class AccessibilityContentCaptureSource(
             content?.recycleIfOwned()
             return
         }
-        controller.show(content, stableX, stableY, settings) { gestureDetector.isDragging(gestureId) }
+        // UP may arrive on the input thread while the main thread is preparing the menu.
+        controller.show(content, stableX, stableY, settings, trace = diagnostic?.traceFor(gestureId)) {
+            gestureDetector.isDragging(gestureId)
+        }
         // Account for movement during classification without moving the original anchor.
         controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY())
         synchronized(gestureDetector) {

@@ -49,7 +49,7 @@ class QuickDragTest {
         assertTrue(current.isAccessibilityCaptureMode())
         assertTrue(current.toBundle().getBoolean("hold_drag"))
         assertFalse(current.toBundle().getBoolean("quick_drag"))
-        assertEquals(3000L, LongPressGestureDetector.HOLD_DURATION_MS)
+        assertEquals(2000L, LongPressGestureDetector.HOLD_DURATION_MS)
     }
 
     @Test

@@ -51,7 +51,7 @@ internal class LongPressGestureDetector(
     private val touchSlop: Float = max(0f, touchSlop)
     private var timeoutRunnable: Runnable? = null
 
-    // Freeze the original early. Only a continuous three-second press can present it.
+    // Freeze the original early. Only a continuous two-second press can present it.
     private var downAt = 0L
     private var confirmed = false
     private var deferred: Runnable? = null
@@ -113,7 +113,7 @@ internal class LongPressGestureDetector(
                     state = State.IGNORED_UNTIL_UP
                 } else if (state == State.CAPTURING_CONTENT && !confirmed) {
                     // Once the original is frozen, let the user start pulling slightly early.
-                    // Only finishHold may confirm it, and UP still discards it before 3 s.
+                    // Only finishHold may confirm it, and UP still discards it before 2 s.
                     val elapsed = clock.now() - downAt
                     val pulling = deferred != null && elapsed >= HOLD_DURATION_MS - PULL_LEAD_MS
                     if (!pulling && elapsed < HOLD_DURATION_MS &&
@@ -301,7 +301,7 @@ internal class LongPressGestureDetector(
 
     companion object {
         const val PREFETCH_MS = 250L
-        const val HOLD_DURATION_MS = 3_000L
+        const val HOLD_DURATION_MS = 2_000L
         private const val PULL_LEAD_MS = 500L
 
         private fun distanceSquared(x1: Float, y1: Float, x2: Float, y2: Float): Float {
