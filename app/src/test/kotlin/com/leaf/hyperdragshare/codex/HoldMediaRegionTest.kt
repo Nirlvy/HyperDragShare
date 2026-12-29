@@ -80,6 +80,60 @@ class HoldMediaRegionTest {
     }
 
     @Test
+    fun aBoundedCoverCanExposeOnlyAnIdOrAnAccessibilityLabel() {
+        val bounds = Rect(30, 130, 190, 220)
+        val card = node(Rect(12, 90, 340, 410), "android.view.ViewGroup", leaf = false)
+        for (id in listOf("cover", "iv_cover", "video_cover", "video_player_cover", "thumbnail")) {
+            val cover = node(bounds, "android.widget.FrameLayout", viewId = "example.app:id/$id")
+            assertMedia(bounds, select(listOf(card, cover)))
+        }
+        // Before dedicated cover support, a labelled thumbnail was already a media region.
+        val thumb = node(bounds, viewId = "example.app:id/video_thumbnail", description = "视频")
+        assertMedia(bounds, select(listOf(card, thumb)))
+        for (label in listOf("封面", "视频封面", "缩略图", "视频缩略图", "Thumbnail", "Video cover")) {
+            assertMedia(bounds, select(listOf(card, node(bounds, description = label))))
+        }
+    }
+
+    @Test
+    fun coverHintsNeverTurnBodyTextLinksOrActionsIntoPictures() {
+        val id = "example.app:id/video_cover"
+        for (item in listOf(
+            node(mediaBounds, text = "正文", viewId = id),
+            node(mediaBounds, text = "https://example.org/cover", description = "视频封面"),
+            node(mediaBounds, description = "视频封面：https://example.org/cover", viewId = id),
+            node(mediaBounds, description = "封面设计教程", viewId = id),
+            node(mediaBounds, "android.widget.TextView", text = "视频封面", viewId = id),
+        )) assertEquals(item.text ?: item.contentDescription, select(listOf(item))?.candidate?.text)
+
+        for (name in listOf("discover", "cover_title", "cover_button", "thumbnail_menu")) {
+            assertNull(select(listOf(node(mediaBounds, viewId = "example.app:id/$name")))?.candidate)
+        }
+    }
+
+    @Test
+    fun aCoverNeedsAnIndependentLocalBoundaryAndAnUnobstructedTouch() {
+        val id = "example.app:id/video_cover"
+        for (item in listOf(
+            node(mediaBounds, "android.view.ViewGroup", viewId = id, leaf = false),
+            node(mediaBounds, "android.widget.ImageButton", viewId = id),
+            node(Rect(0, 0, 360, 720), viewId = id),
+            node(Rect(8, 80, 352, 560), viewId = id),
+            node(Rect(20, 180, 330, 220), "android.widget.FrameLayout", viewId = id),
+        )) assertNull(select(listOf(item))?.candidate)
+
+        val cover = node(mediaBounds, viewId = id)
+        val title = node(mediaBounds, "android.widget.TextView", text = "独立标题")
+        val action = node(mediaBounds, "android.widget.ImageButton")
+        val editor = node(Rect(270, 170, 330, 212), "android.widget.EditText", editable = true)
+        val player = node(mediaBounds, "android.widget.VideoView")
+        assertEquals(title.text, select(listOf(cover, title))?.candidate?.text)
+        assertNull(select(listOf(cover, action))?.candidate)
+        assertNull(select(listOf(cover, editor))?.candidate)
+        assertTrue(select(listOf(cover, player))!!.videoBlocked)
+    }
+
+    @Test
     fun aLargeSelfDrawnPictureWithAFilenameLabelIsSharedAsPixels() {
         for (name in listOf("午后读书会-识图扫码测试.png", "封面 (2).JPEG", "IMG_0234.heic", "Card.WebP")) {
             assertMedia(mediaBounds, select(listOf(node(mediaBounds, description = name))))

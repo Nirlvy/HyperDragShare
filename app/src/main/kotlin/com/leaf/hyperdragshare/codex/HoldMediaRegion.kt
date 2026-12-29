@@ -21,6 +21,13 @@ internal object HoldMediaRegion {
     private val mediaId = Regex(
         """(?:^|_)(?:(?:media|image|photo|video)_(?:preview|thumbnail|player|surface|view)|(?:post|media|content)_(?:image|photo|video))$""",
     )
+    private val coverId = Regex(
+        """(?:(?:iv|image|media|video|video_player)_)?(?:cover|thumbnail)""", RegexOption.IGNORE_CASE,
+    )
+    private val coverLabel = Regex(
+        """^(?:(?:视频)?(?:封面|缩略图)|(?:video\s+)?(?:cover|thumbnail))(?=$LABEL_END)""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun select(
         selection: AccessibilityCandidateSelector.Selection?,
@@ -62,6 +69,12 @@ internal object HoldMediaRegion {
 
         val localMedia = media.filter { region ->
             val minSize = region.evidence.minSizeDp * density
+            if (region.evidence == Evidence.COVER) {
+                val b = region.bounds
+                if (b != region.node.bounds || b.area() >= screenArea / 2 ||
+                    maxOf(b.width(), b.height()) > minOf(b.width(), b.height()) * 3
+                ) return@filter false
+            }
             !region.node.packageName.isNullOrBlank() && region.bounds.area() < screenArea * 0.8 &&
                 region.bounds.width() >= minSize && region.bounds.height() >= minSize
         }.minWithOrNull(
@@ -74,7 +87,8 @@ internal object HoldMediaRegion {
         val mediaArea = localMedia?.bounds?.area() ?: media.minOf { it.bounds.area() }
         val mediaNodes = media.mapTo(HashSet()) { it.node }
         val foreground = hits.filter {
-            it.bounds.area() < mediaArea && it !in mediaNodes &&
+            val overCover = localMedia?.evidence == Evidence.COVER && it.bounds == localMedia.bounds
+            (it.bounds.area() < mediaArea || overCover) && it !in mediaNodes &&
                 (it.leaf || it.isControl() || it.className.orEmpty().endsWith("TextView"))
         }
         val text = AccessibilityCandidateSelector.select(
@@ -129,9 +143,16 @@ internal object HoldMediaRegion {
         val card = name == "View" || name == "ViewGroup" ||
             name.endsWith("Layout") || name.endsWith("CardView")
         if (card && (leaf || text.isNullOrBlank())) {
-            val label = contentDescription.orEmpty().trimStart()
-            if (imageLabel.containsMatchIn(label) || videoLabel.containsMatchIn(label) ||
-                mediaId.containsMatchIn(viewId.orEmpty().substringAfterLast('/'))
+            val label = contentDescription.orEmpty().trim()
+            val id = viewId.orEmpty().substringAfterLast('/')
+            val cover = coverLabel.find(label)
+            // A merged card or a caption starting with "Video cover" has no independent image boundary.
+            if (cover != null || coverId.matches(id)) {
+                val descriptiveOnly = label.isEmpty() || cover?.value == label ||
+                    videoLabel.matches(label) || imageLabel.matches(label)
+                if (leaf && text.isNullOrBlank() && descriptiveOnly) return Evidence.COVER
+            } else if (imageLabel.containsMatchIn(label) || videoLabel.containsMatchIn(label) ||
+                mediaId.containsMatchIn(id)
             ) return Evidence.LABEL_OR_ID
         }
 
@@ -172,6 +193,7 @@ internal object HoldMediaRegion {
     private enum class Evidence(val minSizeDp: Float) {
         ROLE(20f),
         LABEL_OR_ID(44f),
+        COVER(44f),
         FILENAME(72f),
         LONG_CLICKABLE_LEAF(80f),
     }

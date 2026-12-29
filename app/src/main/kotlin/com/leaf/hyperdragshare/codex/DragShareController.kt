@@ -397,7 +397,7 @@ internal class DragShareController(
         }
     }
 
-    fun onRootDragSessionStarted(x: Float, y: Float) {
+    fun onRootDragSessionStarted(x: Float, y: Float, canDrop: (() -> Boolean)? = null) {
         runOnMain {
             tryStartPreview(x, y)
             if (active) {
@@ -405,6 +405,7 @@ internal class DragShareController(
                 if (!portal) {
                     // The last half-second of motion can position the preview, but cannot
                     // select a target that was not yet visible to the user.
+                    session?.canDrop = canDrop
                     session?.holdPreviewPoint = PointF(x, y)
                     lastX = x
                     lastY = y
@@ -1287,6 +1288,10 @@ internal class DragShareController(
             val highlighted = selectedTarget
             if (menuShown && highlighted != null) updateSelectedTarget(x, y)
             val confirmed = menuShown && highlighted != null && selectedTarget === highlighted
+            if (confirmed && session?.canDrop?.invoke() == false) {
+                cancelGestureOnMain(Step.FOCUS_BLOCK)
+                return
+            }
             session?.trace?.note(when {
                 confirmed -> Step.DROP
                 !menuShown -> Step.NO_MENU
@@ -2768,6 +2773,7 @@ internal class DragShareController(
         var stagedAtUptime: Long = 0L
         var pointerEvents: Int = 0
         var holdPreviewPoint: PointF? = null
+        var canDrop: (() -> Boolean)? = null
         var pendingTarget: ShareTarget? = null
         var cancelled: Boolean = false
     }

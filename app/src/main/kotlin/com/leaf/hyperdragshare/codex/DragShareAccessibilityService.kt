@@ -18,6 +18,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
+import com.leaf.hyperdragshare.codex.HoldDiagnostics.Outcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -124,48 +125,90 @@ class DragShareAccessibilityService : AccessibilityService() {
         ) {
             sceneGeneration++
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                val pkg = event.packageName?.toString()
-                captureSource?.onWindowChanged(pkg) { held ->
-                    isTransientWindow(held, event.windowId, pkg == packageName)
-                }
+                captureSource?.onWindowChanged(event.packageName?.toString(), event.windowId)
             }
         }
-        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
-            event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
-        ) {
-            captureSource?.onWindowChanged(null, event.windowId)
+        if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            val changes = event.windowChanges
+            if (changes and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0) {
+                captureSource?.onWindowRemoved(event.windowId)
+            }
+            if (changes and (AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or
+                    AccessibilityEvent.WINDOWS_CHANGE_ACTIVE) != 0
+            ) {
+                captureSource?.onFocusChanged()
+            }
         }
     }
 
-    // A pane announcement does not necessarily mean that another app took focus.
-    // Only look up window metadata on a conflicting announcement after the original froze.
-    private fun isTransientWindow(held: HoldOrigin, id: Int, own: Boolean): Boolean {
-        if (!screenInteractive || isDeviceLocked()) return false
-        val current = try {
-            windows
-        } catch (_: RuntimeException) {
-            return false
-        } ?: return false
-        return try {
+    // Only inspect window metadata. The event may announce a pane that has no window
+    // in the interactive list, including a non-touchable preview owned by this app.
+    internal fun keepAfterNotice(held: HoldOrigin, id: Int, own: Boolean, trace: HoldLog.Trace?): Boolean {
+        val preview = controller?.isActive() == true
+        trace?.note(if (own) HoldLog.Step.OWN_NOTICE else HoldLog.Step.FOREIGN_NOTICE)
+        return checkWindows(trace) { current ->
             val announced = current.firstOrNull { id >= 0 && it.id == id }
-            val preview = controller?.isActive() == true && own
-            if (preview && announced?.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
-                return true
+            if (current.hasOtherForeground(held)) {
+                trace?.note(HoldLog.Step.FOCUS_TRANSFER)
+                return@checkWindows false
             }
-            val originalFocused = current.any {
-                held.ownsWindow(it.id) && it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+            if (preview && own && announced?.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                trace?.note(HoldLog.Step.OWN_OVERLAY)
+                return@checkWindows true
             }
-            if (!originalFocused || current.any { it.isFocused && !held.ownsWindow(it.id) }) return false
+            if (!current.originalFocused(held)) {
+                trace?.note(HoldLog.Step.FOCUS_LOST)
+                return@checkWindows false
+            }
             when (announced?.type) {
                 AccessibilityWindowInfo.TYPE_INPUT_METHOD,
                 AccessibilityWindowInfo.TYPE_SYSTEM,
-                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> true
-                null -> preview && id < 0 && current.any {
-                    it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> {
+                    trace?.note(HoldLog.Step.TRANSIENT)
+                    return@checkWindows true
                 }
-                else -> false
             }
+            if (!preview) {
+                trace?.note(HoldLog.Step.EARLY_NOTICE)
+                return@checkWindows false
+            }
+            // The source also checks focus at delivery for every retained notice.
+            trace?.note(when {
+                id < 0 -> HoldLog.Step.PANE_NO_ID
+                announced == null -> HoldLog.Step.PANE_UNLISTED
+                else -> HoldLog.Step.PANE_PASSIVE
+            })
+            true
+        }
+    }
+
+    internal fun originalStillFocused(held: HoldOrigin): Boolean = checkWindows(null) { current ->
+        current.originalFocused(held) && !current.hasOtherForeground(held)
+    }
+
+    private fun List<AccessibilityWindowInfo>.originalFocused(held: HoldOrigin) = any {
+        held.ownsWindow(it.id) && it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+    }
+
+    private fun List<AccessibilityWindowInfo>.hasOtherForeground(held: HoldOrigin) = any {
+        !held.ownsWindow(it.id) &&
+            (it.isFocused || (it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive))
+    }
+
+    private inline fun checkWindows(
+        trace: HoldLog.Trace?,
+        check: (List<AccessibilityWindowInfo>) -> Boolean,
+    ): Boolean {
+        if (!screenInteractive || isDeviceLocked()) return false
+        var current: List<AccessibilityWindowInfo> = emptyList()
+        return try {
+            current = windows.orEmpty()
+            if (current.isEmpty()) {
+                trace?.note(HoldLog.Step.WINDOW_UNREADABLE)
+                false
+            } else check(current)
         } catch (_: RuntimeException) {
+            trace?.note(HoldLog.Step.WINDOW_UNREADABLE)
             false
         } finally {
             current.forEach { recycleWindow(it) }
@@ -224,8 +267,10 @@ class DragShareAccessibilityService : AccessibilityService() {
         y: Float,
         gestureId: Long,
         origin: HoldOrigin?,
+        onMiss: (Outcome) -> Unit,
     ): AccessibilityCandidateSelector.Selection? {
         if (!isAccessibilityCaptureEnabled()) {
+            onMiss(Outcome.DISABLED)
             trace("gesture=" + gestureId + " selection skipped disabled")
             return null
         }
@@ -235,7 +280,10 @@ class DragShareAccessibilityService : AccessibilityService() {
             rootInActiveWindow
         } catch (_: RuntimeException) {
             null
-        } ?: return null
+        } ?: run {
+            onMiss(Outcome.WINDOW_READ_FAILED)
+            return null
+        }
         try {
             val source = root.packageName?.toString()
             if (source.isNullOrBlank() || source == packageName || AppRule.resolve(settings, source) == AppRule.OFF ||
@@ -243,7 +291,8 @@ class DragShareAccessibilityService : AccessibilityService() {
             ) return AccessibilityCandidateSelector.Selection(null)
 
             origin?.trackWindow(gestureId, root.windowId)
-            val snapshots = snapshotTree(root, Int.MAX_VALUE)
+            val budget = TraversalBudget()
+            val snapshots = snapshotTree(root, Int.MAX_VALUE, budget)
             if (AccessibilityCandidateSelector.isProtectedControl(
                     snapshots, x, y, settings.accessibilitySkipEditableControls,
                 )
@@ -258,11 +307,19 @@ class DragShareAccessibilityService : AccessibilityService() {
                 AccessibilityCandidateSelector.select(buckets, x, y),
                 snapshots, x, y, screen[0], screen[1], density, settings,
             )
+            if (selection == null && settings.debugEnabled) {
+                onMiss(when {
+                    budget.exhausted -> Outcome.TREE_LIMIT
+                    snapshots.any { it.visible && it.bounds.contains(x.toInt(), y.toInt()) } -> Outcome.NO_REGION
+                    else -> Outcome.NO_TARGET
+                })
+            }
             val candidate = selection?.candidate ?: return selection
             if (candidate.sourcePackage != source) return AccessibilityCandidateSelector.Selection(null)
             trace("gesture=$gestureId selected=${candidate.kind} nodes=${snapshots.size}")
             return selection
         } catch (error: RuntimeException) {
+            onMiss(Outcome.WINDOW_READ_FAILED)
             DragShareLog.w(TAG, "gesture=$gestureId window snapshot failed", error)
             return null
         } finally {
@@ -400,9 +457,9 @@ class DragShareAccessibilityService : AccessibilityService() {
     private fun snapshotTree(
         root: AccessibilityNodeInfo,
         layer: Int,
+        budget: TraversalBudget,
     ): List<AccessibilityNodeSnapshot> {
         val snapshots = ArrayList<AccessibilityNodeSnapshot>()
-        val budget = TraversalBudget()
         traverse(root, 0, false, layer, snapshots, budget)
         if (budget.exhausted) {
             DragShareLog.w(TAG, "node traversal budget exhausted nodes=" + budget.nodeCount)

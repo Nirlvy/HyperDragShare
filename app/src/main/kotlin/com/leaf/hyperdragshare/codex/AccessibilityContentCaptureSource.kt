@@ -25,21 +25,39 @@ internal class AccessibilityContentCaptureSource(
     private fun canSample(id: Long): Boolean =
         origin?.canSample(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
 
-    fun onWindowChanged(
-        pkg: String?,
-        removedWindow: Int = -1,
-        transient: (HoldOrigin) -> Boolean = { false },
-    ) {
-        val held = origin ?: return
-        if ((held.ownsWindow(removedWindow) || (held.leftSource(pkg) && !transient(held))) &&
-            (gestureDetector.isCapturing(held.id) || gestureDetector.isDragging(held.id))
-        ) {
-            diagnostic?.traceFor(held.id)?.note(
-                if (held.ownsWindow(removedWindow)) HoldLog.Step.WINDOW_GONE else HoldLog.Step.OTHER_APP,
-            )
-            diagnostic?.mark(held.id, Outcome.SWITCHED)
-            gestureDetector.cancelCapture(held.id)
+    fun onWindowChanged(pkg: String?, id: Int) {
+        val held = currentHold() ?: return
+        if (!held.leftSource(pkg) || held.dropCheck == HoldOrigin.DropCheck.CANCELLED) return
+        held.dropCheck = HoldOrigin.DropCheck.VERIFY_FOCUS
+        if (!service.keepAfterNotice(held, id, pkg == service.packageName, diagnostic?.traceFor(held.id))) {
+            cancelForWindow(held)
         }
+    }
+
+    fun onWindowRemoved(id: Int) {
+        val held = currentHold() ?: return
+        if (!held.ownsWindow(id)) return
+        diagnostic?.traceFor(held.id)?.note(HoldLog.Step.WINDOW_GONE)
+        cancelForWindow(held)
+    }
+
+    fun onFocusChanged() {
+        val held = currentHold() ?: return
+        if (held.dropCheck == HoldOrigin.DropCheck.VERIFY_FOCUS && !service.originalStillFocused(held)) {
+            diagnostic?.traceFor(held.id)?.note(HoldLog.Step.FOCUS_LOST)
+            cancelForWindow(held)
+        }
+    }
+
+    private fun currentHold() = origin?.takeIf {
+        gestureDetector.isCapturing(it.id) || gestureDetector.isDragging(it.id)
+    }
+
+    private fun cancelForWindow(held: HoldOrigin) {
+        // UP may already have queued delivery and reset the detector during the window read.
+        held.dropCheck = HoldOrigin.DropCheck.CANCELLED
+        diagnostic?.mark(held.id, Outcome.SWITCHED)
+        gestureDetector.cancelCapture(held.id)
     }
 
     init {
@@ -127,12 +145,13 @@ internal class AccessibilityContentCaptureSource(
                     fail(gestureId, Outcome.UNSTABLE)
                     return@execute
                 }
+                var miss = Outcome.NO_TARGET
                 val selection = service.selectCandidateAt(
                     stableX,
                     stableY,
                     gestureId,
                     origin,
-                )
+                ) { miss = it }
                 if (selection == null || selection.candidate == null) {
                     // A protected control is a final rejection, not a transient empty tree.
                     val retry = selection == null && !retried && canSample(gestureId)
@@ -148,7 +167,7 @@ internal class AccessibilityContentCaptureSource(
                                 selection?.videoBlocked == true -> Outcome.VIDEO
                                 selection != null -> Outcome.EXCLUDED
                                 !canSample(gestureId) -> Outcome.UNSTABLE
-                                else -> Outcome.NO_TARGET
+                                else -> miss
                             })
                         }
                     }
@@ -344,7 +363,15 @@ internal class AccessibilityContentCaptureSource(
             gestureDetector.isDragging(gestureId)
         }
         // Account for movement during classification without moving the original anchor.
-        controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY())
+        // UP clears origin on the input thread before the main thread handles the drop.
+        val held = origin?.takeIf { it.id == gestureId }
+        controller.onRootDragSessionStarted(gestureDetector.latestX(), gestureDetector.latestY()) {
+            when (held?.dropCheck) {
+                HoldOrigin.DropCheck.NORMAL -> true
+                HoldOrigin.DropCheck.VERIFY_FOCUS -> service.originalStillFocused(held)
+                HoldOrigin.DropCheck.CANCELLED, null -> false
+            }
+        }
         synchronized(gestureDetector) {
             if (gestureDetector.isDragging(gestureId) && controller.hasGesture()) {
                 PortalCardGuard.claim(cardOwner, gestureId)

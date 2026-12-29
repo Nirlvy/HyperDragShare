@@ -1,11 +1,11 @@
 # HyperDragShare 项目总览
 
-2026-12-29 更新。当前版本为 [1.9.13（98）](docs/releases/v1.9.13.md)，基于 [1.9.12（97）](https://github.com/Nirlvy/HyperDragShare/commit/57a1eb47a281e367349a12a9c9e7d4370d12abdb)。单指长按 2 秒，避开能识别的视频播放区。设置里的 Debug 可单独导出排查记录。
+2026-12-29 更新。当前版本为 [1.9.14（99）](docs/releases/v1.9.14.md)，基于 [1.9.13（98）](https://github.com/Nirlvy/HyperDragShare/commit/d53bb2ac5c8a9b19ec39f5a519c6355890924c85)。长按时间保持 2 秒。新增独立封面识别，修正临时窗口通知打断图片拖动的问题，排查记录细分了取图失败和取消原因。
 
 - 首次安装与覆盖安装都使用无障碍服务识别内容，HyperDragShare 需要 Root 跟踪同一次触摸。每个应用的禁用和内容限制保留。LSPosed 仅用于传送门浮卡去重，作用域仍限 `com.miui.contentextension`，新版注入逻辑不再探测传送门的 Root 权限。
-- [1.9.12 正式发布记录](https://github.com/Nirlvy/HyperDragShare/actions/runs/52455562476)。1.9.10 及以后正式版沿用包名和签名，允许覆盖安装。早期测试版与正式版可并存，授权、设置和暂存内容不跨包迁移。
+- [1.9.13 正式发布记录](https://github.com/Nirlvy/HyperDragShare/actions/runs/52462751592)。1.9.10 及以后正式版沿用包名和签名，允许覆盖安装。早期测试版与正式版可并存，授权、设置和暂存内容不跨包迁移。
 - [主线工作流](https://github.com/Nirlvy/HyperDragShare/actions/workflows/release.yml) 在推送 `main` 后测试、构建、签名和发布。提交和附件以 [GitHub Releases](https://github.com/Nirlvy/HyperDragShare/releases) 为准。
-- HD-11、HD-20、HD-24、HD-28 待真机复测。重点看带文件名的图片预览、拖过屏幕中央、真实松手和跨应用取消，检查系统无障碍开关、连接和输入是否分别正确。用户已确认系统开关会自行关闭，暂时没有能确定原因的设备记录。重试耗尽后的手动重连仅恢复触摸读取器。
+- HD-11、HD-20、HD-24、HD-28、HD-31 待真机复测。重点看静态封面与播放器的区分、临时浮层出现后的图片预览、拖过屏幕中央、真实松手和跨应用取消，检查系统无障碍开关、连接和输入是否分别正确。用户已确认系统开关会自行关闭，暂时没有能确定原因的设备记录。重试耗尽后的手动重连仅恢复触摸读取器。
 
 - [任务台账与版本流水](docs/tasks.md)记录版本、交付范围、回归结果和待验证项。
 - [使用说明](README.md)列出安装、触发和内容工具的操作路径。

@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.13`，`versionCode 98`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.14`，`versionCode 99`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -142,7 +142,8 @@
     满 2 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
     仅在原内容已锁定且稳定按住 1.5 秒后允许提前起拖，确认时间仍为 2 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
     已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。
-    按窗口类型、编号及焦点区分预览和临时浮层。仅中断反馈时保留已确认拖动。服务解绑与销毁必须清理输入。
+    按窗口类型、编号及焦点区分预览和临时浮层。异包通知后保留的拖动，在焦点变化及松手投递前复核原窗口。
+    窗口判定取消后，已排队的松手操作也必须失效。仅中断反馈时保留已确认拖动。服务解绑与销毁必须清理输入。
     丢帧、换指或多指须发送 CANCEL。不要将不完整的按压转成落点。
     回归入口为 `EvdevTouchParserTest`、`HoldDragTest`、`HoldDragServiceTest`、`HoldMediaRegionTest` 和 `HoldDragSettingsTest`。
 
@@ -209,7 +210,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 338 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 353 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

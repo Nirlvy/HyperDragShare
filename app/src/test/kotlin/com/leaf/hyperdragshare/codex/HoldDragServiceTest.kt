@@ -35,20 +35,33 @@ import java.util.concurrent.TimeUnit
 class HoldDragServiceTest {
     @Implements(AccessibilityService::class)
     class FakeWindow : ShadowAccessibilityService() {
+        var viewId: String? = null
         var role = "android.widget.TextView"
         var label = "Original"
         var password = false
         var longClick = false
+        var unavailable = false
         var reads = 0
         var owner: AccessibilityWindowInfo? = null
+        var beforeWindowRead: (() -> Unit)? = null
+
+        @Implementation
+        override fun getWindows(): List<AccessibilityWindowInfo> {
+            val callback = beforeWindowRead
+            beforeWindowRead = null
+            callback?.invoke()
+            return super.getWindows()
+        }
 
         @Suppress("DEPRECATION") // Robolectric tracks obtain/recycle pairs even on API 35.
         @Implementation
-        fun getRootInActiveWindow(): AccessibilityNodeInfo {
+        fun getRootInActiveWindow(): AccessibilityNodeInfo? {
             reads++
+            if (unavailable) return null
             return AccessibilityNodeInfo.obtain().apply {
                 packageName = "sample.app"
                 className = role
+                viewIdResourceName = viewId
                 isVisibleToUser = true
                 isPassword = password
                 isLongClickable = longClick
@@ -417,6 +430,29 @@ class HoldDragServiceTest {
     }
 
     @Test
+    fun unmarkedTilesAreReportedSeparatelyFromMissingWindows() {
+        window.role = "android.widget.FrameLayout"
+        window.label = ""
+        for (unavailable in listOf(false, true)) {
+            window.reads = 0
+            window.unavailable = unavailable
+            source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+            main.idleFor(250, TimeUnit.MILLISECONDS)
+            worker.submit {}.get(5, TimeUnit.SECONDS)
+            main.idleFor(50, TimeUnit.MILLISECONDS)
+            worker.submit {}.get(5, TimeUnit.SECONDS)
+            main.idleFor(1700, TimeUnit.MILLISECONDS)
+            source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 2001L)
+            main.idle()
+            assertEquals(2, window.reads)
+            assertFalse(controller.hasGesture())
+            assertEquals(0, screenshots.count)
+            val reason = if (unavailable) HoldDiagnostics.Outcome.WINDOW_READ_FAILED else HoldDiagnostics.Outcome.NO_REGION
+            assertEquals(reason, HoldDiagnostics.recent.value?.outcome)
+        }
+    }
+
+    @Test
     fun anEmptyTargetIsReportedAfterOneRetry() {
         // The point is outside the only node. A blank but bounded View may still support OCR.
         source.onPointerEvent(MotionEvent.ACTION_DOWN, 20f, 125f, 1L)
@@ -670,6 +706,100 @@ class HoldDragServiceTest {
     }
 
     @Test
+    fun aCoverWithoutAnImageRoleUsesOnlyItsOwnBounds() {
+        window.label = ""
+        window.viewId = "sample.app:id/video_cover"
+        press("android.widget.FrameLayout")
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        assertEquals(1, screenshots.count)
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        assertSame(screenshots.frame, ReflectionHelpers.getField<CapturedContent>(session, "payload").bitmap)
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+    }
+
+    private fun holdNamedPicture() {
+        window.label = "image.png"
+        window.longClick = true
+        window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+        press("android.view.View")
+        main.idleFor(2524, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+    }
+
+    @Test
+    fun nonInteractivePaneAnnouncementsLeaveTheFocusedPictureDraggable() {
+        holdNamedPicture()
+        // A pane can have no interactive entry, a missing id or a non-focused window.
+        for ((id, pkg) in listOf(90 to service.packageName, -1 to "transient.ui", 16 to "transient.ui")) {
+            announce(id, pkg, surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+            assertTrue("pane $id cancelled the preview", controller.isActive())
+        }
+        announce(22, "transient.ui", surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true),
+            surface(22, AccessibilityWindowInfo.TYPE_APPLICATION))
+        assertTrue(controller.isActive())
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 160f, 320f, 2800L)
+        main.idle()
+        assertTrue(controller.isActive())
+        assertEquals(320f, ReflectionHelpers.getField<Float>(controller, "lastY"))
+        assertEquals(1, window.reads)
+        assertEquals(1, screenshots.count)
+        assertTrue(cardClaimed())
+        main.idleFor(1435, TimeUnit.MILLISECONDS)
+        liftAndCheck(HoldDiagnostics.Outcome.SHOWN)
+        assertFalse(controller.hasGesture())
+        val steps = HoldLog.entries.value.map { it.step }
+        assertTrue(steps.contains(HoldLog.Step.MOVE))
+        assertFalse(steps.contains(HoldLog.Step.CANCEL))
+    }
+
+    @Test
+    fun aFocusedReplacementStillCancelsEvenWithAnAnnouncementFromOurOverlay() {
+        holdNamedPicture()
+        announce(91, service.packageName, surface(16, AccessibilityWindowInfo.TYPE_APPLICATION),
+            surface(91, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY),
+            surface(25, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun anUnknownWindowWithoutPositiveSourceFocusStillCancelsImmediately() {
+        holdNamedPicture()
+        announce(-1, "unknown.pane", surface(16, AccessibilityWindowInfo.TYPE_APPLICATION))
+        assertFalse(controller.hasGesture())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun anActiveSecondApplicationCannotUseTheFirstApplicationsInputFocus() {
+        holdNamedPicture()
+        val next = surface(17, AccessibilityWindowInfo.TYPE_APPLICATION)
+        Shadow.extract<ShadowAccessibilityWindowInfo>(next).setActive(true)
+        announce(17, "another.app", surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true), next)
+        assertFalse(controller.isActive())
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.FOCUS_TRANSFER })
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
+    fun aLaterFocusChangeCancelsAnUnlistedPaneEvenWithoutAnotherPackageEvent() {
+        holdNamedPicture()
+        announce(19, "transient.ui", surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+        assertTrue(controller.isActive())
+        window.setWindows(listOf(surface(16, AccessibilityWindowInfo.TYPE_APPLICATION),
+            surface(26, AccessibilityWindowInfo.TYPE_APPLICATION, true)))
+        val change = AccessibilityEvent(AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        ReflectionHelpers.setField(change, "mWindowChangeTypes", AccessibilityEvent.WINDOWS_CHANGE_FOCUSED)
+        Shadow.extract<ShadowAccessibilityRecord>(change).setWindowId(26)
+        service.onAccessibilityEvent(change)
+        main.idle()
+        assertFalse(controller.isActive())
+        assertFalse(cardClaimed())
+        liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    @Test
     fun aNamedImageMovesWithTheFingerAcrossTheCenterUntilTheRealUp() {
         window.label = "读书会-扫码测试.png"
         window.longClick = true
@@ -824,7 +954,28 @@ class HoldDragServiceTest {
     }
 
     @Test
-    fun onlyAHoveredTargetReceivesTheTextAtRelease() {
+    fun onlyAHoveredTargetReceivesTheTextAtRelease() = dropText(null)
+
+    @Test
+    fun aStillFocusedOriginalAfterAnUnknownPaneCanFinishTheDrop() = dropText(true)
+
+    @Test
+    fun silentlyChangedFocusAfterAnUnknownPaneBlocksDeliveryAtRelease() = dropText(false)
+
+    @Test
+    fun ownOverlayDoesNotPermitDeliveryAfterFocusMoves() =
+        dropText(false, noticeType = AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)
+
+    @Test
+    fun knownSystemPaneDoesNotPermitDeliveryAfterFocusMoves() =
+        dropText(false, noticeType = AccessibilityWindowInfo.TYPE_SYSTEM)
+
+    @Test
+    fun releaseDuringFocusLossCannotBeDeliveredEvenIfFocusReturns() =
+        dropText(false, releaseDuringCheck = true)
+
+    private fun dropText(retainFocus: Boolean?, noticeType: Int? = null, releaseDuringCheck: Boolean = false) {
+        if (retainFocus != null) window.owner = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
         val clipboard = service.getSystemService(android.content.ClipboardManager::class.java)
         clipboard.clearPrimaryClip()
         press()
@@ -842,8 +993,36 @@ class HoldDragServiceTest {
         main.idle()
         assertSame(copy.tag, ReflectionHelpers.getField<ShareTarget?>(controller, "selectedTarget"))
         assertNull(clipboard.primaryClip)
-        source.onPointerEvent(MotionEvent.ACTION_UP, x, y, 3800L)
+        fun release() = source.onPointerEvent(MotionEvent.ACTION_UP, x, y, 3800L)
+        if (releaseDuringCheck) {
+            // Input can enqueue UP while the main thread is checking a window notification.
+            window.beforeWindowRead = { release() }
+            announce(25, "another.app", surface(25, AccessibilityWindowInfo.TYPE_APPLICATION, true))
+            assertNull(window.beforeWindowRead)
+            window.setWindows(listOf(surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)))
+        } else {
+            if (retainFocus != null) {
+                val original = surface(16, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+                if (noticeType == null) {
+                    announce(72, "transient.ui", original)
+                } else {
+                    val own = noticeType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                    announce(72, if (own) service.packageName else "transient.ui", original, surface(72, noticeType))
+                }
+                assertTrue(controller.isActive())
+                val focused = surface(if (retainFocus) 16 else 25, AccessibilityWindowInfo.TYPE_APPLICATION, true)
+                window.setWindows(listOf(focused))
+            }
+            release()
+        }
         main.idle()
+        if (retainFocus == false) {
+            assertNull(clipboard.primaryClip)
+            assertFalse(controller.hasGesture())
+            assertFalse(HoldLog.entries.value.any { it.step == HoldLog.Step.ACTION })
+            assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.FOCUS_BLOCK })
+            return
+        }
         assertEquals("Original", clipboard.primaryClip?.getItemAt(0)?.text)
         val trace = HoldLog.entries.value.filter { it.number > 0 }
         assertEquals(1, trace.map { it.number }.distinct().size)
@@ -851,6 +1030,8 @@ class HoldDragServiceTest {
             listOf(
                 HoldLog.Step.ATTACHED, HoldLog.Step.PREVIEW, HoldLog.Step.MOVE,
                 HoldLog.Step.MENU, HoldLog.Step.HIGHLIGHT,
+                *if (retainFocus == true) arrayOf(HoldLog.Step.FOREIGN_NOTICE, HoldLog.Step.PANE_UNLISTED)
+                else emptyArray(),
                 HoldLog.Step.UP, HoldLog.Step.DROP, HoldLog.Step.ACTION, HoldLog.Step.COPIED,
             ),
             trace.map { it.step },

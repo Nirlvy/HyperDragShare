@@ -12,6 +12,10 @@ internal class HoldOrigin(
     @Volatile private var source: String? = null
     @Volatile private var sourceWindow = -1
 
+    // Main thread only. A pane with no independent focus must not turn into a cross-app drop.
+    enum class DropCheck { NORMAL, VERIFY_FOCUS, CANCELLED }
+    var dropCheck = DropCheck.NORMAL
+
     fun trackWindow(gesture: Long, windowId: Int) {
         if (gesture == id && source == null && windowId >= 0) sourceWindow = windowId
     }
