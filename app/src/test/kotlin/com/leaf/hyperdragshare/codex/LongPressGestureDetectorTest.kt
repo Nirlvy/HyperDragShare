@@ -113,6 +113,78 @@ class LongPressGestureDetectorTest {
     }
 
     @Test
+    fun delayIsFixedAtDownAndOnlyTheNextPressUsesTheNewSetting() = with(Press()) {
+        callback.holdDurationMs = 500L
+        down()
+        callback.holdDurationMs = 3000L
+        assertEquals(250L, timers.delayMs)
+        now = 270L
+        timers.runPending()
+        assertEquals(230L, timers.delayMs)
+        detector.afterIntent(id) { assertTrue(detector.beginDragging(id)) }
+        now = 499L
+        timers.runPending()
+        assertFalse(detector.isDragging(id))
+        assertEquals(1L, timers.delayMs)
+        now = 500L
+        timers.runPending()
+        assertTrue(detector.isDragging(id))
+        event(MotionEvent.ACTION_UP)
+
+        arm()
+        assertEquals(2750L, timers.delayMs)
+        detector.afterIntent(id) { assertTrue(detector.beginDragging(id)) }
+        callback.holdDurationMs = 500L
+        now = 2500L
+        timers.runPending()
+        assertFalse(detector.isDragging(id))
+        assertEquals(1000L, timers.delayMs)
+        now = 3500L
+        timers.runPending()
+        assertTrue(detector.isDragging(id))
+    }
+
+    @Test
+    fun aFrozenTargetAllowsPullingOnlyInTheLastQuarterUpToHalfASecond() {
+        for ((duration, earliest) in listOf(500L to 375L, 1200L to 900L, 3000L to 2500L)) {
+            with(Press()) {
+                callback.holdDurationMs = duration
+                arm()
+                var discarded = false
+                detector.afterIntent(id, { discarded = true }) { error("early movement") }
+                now = earliest - 1
+                event(MotionEvent.ACTION_MOVE, 12f)
+                assertTrue(discarded)
+                assertFalse(detector.isCapturing(id))
+            }
+            with(Press()) {
+                callback.holdDurationMs = duration
+                arm()
+                detector.afterIntent(id) { assertTrue(detector.beginDragging(id)) }
+                now = earliest
+                event(MotionEvent.ACTION_MOVE, 12f)
+                assertTrue(detector.isCapturing(id))
+                assertFalse(detector.beginDragging(id))
+                now = duration
+                timers.runPending()
+                assertTrue(detector.isDragging(id))
+            }
+        }
+    }
+
+    @Test
+    fun aDelayedTimerCannotAcceptAScrollBeforeContentWasFrozen() = with(Press()) {
+        callback.holdDurationMs = 500L
+        arm()
+        now = 501L
+        event(MotionEvent.ACTION_MOVE, 12f)
+        assertFalse(detector.isCapturing(id))
+        detector.afterIntent(id) { error("used unfrozen content after a scroll") }
+        timers.runPending()
+        assertFalse(detector.isDragging(id))
+    }
+
+    @Test
     fun turningAfterAnEarlyScrollCannotRearmTheHold() = with(Press()) {
         arm()
         event(MotionEvent.ACTION_MOVE, 0f, 15f)
@@ -181,6 +253,9 @@ class LongPressGestureDetectorTest {
         var longPressCount = 0
         var dragCount = 0
         var cancelledCount = 0
+        var holdDurationMs = HoldDuration.DEFAULT_MS
+
+        override fun onDown(gestureId: Long, downAt: Long): Long = holdDurationMs
 
         override fun isLongPressAllowed(): Boolean = true
 
@@ -199,9 +274,11 @@ class LongPressGestureDetectorTest {
 
     private class FakeScheduler : LongPressGestureDetector.Scheduler {
         var pending: Runnable? = null
+        var delayMs = 0L
 
         override fun postDelayed(runnable: Runnable, delayMillis: Long) {
             pending = runnable
+            delayMs = delayMillis
         }
 
         override fun removeCallbacks(runnable: Runnable) {

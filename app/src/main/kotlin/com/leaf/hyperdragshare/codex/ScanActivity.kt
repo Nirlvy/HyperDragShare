@@ -1,12 +1,15 @@
 package com.leaf.hyperdragshare.codex
 
 import android.content.ContentResolver
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -36,8 +39,45 @@ import java.net.URI
 import java.net.URISyntaxException
 
 class ScanActivity : ComponentActivity() {
+    companion object {
+        private const val PICK_IMAGE = BuildConfig.APPLICATION_ID + ".PICK_SCAN"
+        private const val SELECTED_IMAGE = "selected_image"
+
+        internal fun pick(context: Context) {
+            context.startActivity(
+                Intent(context, ScanActivity::class.java).setAction(PICK_IMAGE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            )
+        }
+    }
+
+    private var pickedImage: Uri? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setRecentsScreenshotEnabled(false)
+        if (intent.action == PICK_IMAGE) {
+            // Only the system result can supply an external Uri. Never read it from the launch Intent.
+            if (enabledModes().isEmpty()) {
+                finish()
+                return
+            }
+            val picker = registerForActivityResult(PickVisualMedia()) { image ->
+                if (image == null) finish() else showPickedImage(image)
+            }
+            if (savedInstanceState == null) {
+                try {
+                    picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                } catch (_: RuntimeException) {
+                    toast("无法打开系统照片选择器")
+                    finish()
+                }
+            } else {
+                // While the picker is open ActivityResultRegistry will deliver the pending result.
+                savedInstanceState.getParcelable(SELECTED_IMAGE, Uri::class.java)?.let(::showPickedImage)
+            }
+            return
+        }
         val image = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
         if (image == null || image.scheme != "content" || !ImageStagingClient.isOwnAuthority(image) ||
             image.pathSegments.size != 2 || image.pathSegments.first() != "shared" ||
@@ -47,9 +87,34 @@ class ScanActivity : ComponentActivity() {
             finish()
             return
         }
+        showScan(image)
+    }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        pickedImage?.let { outState.putParcelable(SELECTED_IMAGE, it) }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun showPickedImage(image: Uri) {
+        if (image.scheme != ContentResolver.SCHEME_CONTENT || image.authority.isNullOrBlank() ||
+            ImageStagingClient.isOwnAuthority(image)
+        ) {
+            toast("无法读取所选图片")
+            finish()
+            return
+        }
+        pickedImage = image
+        showScan(image)
+    }
+
+    private fun enabledModes(prefs: DragShareSettings = DragShareSettings.readLocal(this)): List<ScanMode> {
+        if (intent.action == PICK_IMAGE && (prefs.isPaused() || !prefs.imageSharingEnabled)) return emptyList()
+        return ScanMode.enabled(prefs, intent.getStringExtra("scan_mode"))
+    }
+
+    private fun showScan(image: Uri) {
         val prefs = DragShareSettings.readLocal(this)
-        val modes = ScanMode.enabled(prefs, intent.getStringExtra("scan_mode"))
+        val modes = enabledModes(prefs)
         if (modes.isEmpty()) {
             finish()
             return
@@ -58,7 +123,6 @@ class ScanActivity : ComponentActivity() {
         val session = ViewModelProvider(this, factory)[ScanSession::class.java]
         val resolver = applicationContext.contentResolver
         session.start(resolver, image, modes)
-        setRecentsScreenshotEnabled(false)
         val dark = prefs.colorMode == DragShareSettings.COLOR_DARK
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -69,9 +133,12 @@ class ScanActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF79D6B2))
                 else lightColorScheme(primary = Color(0xFF137A5A))) {
                 ScanSheet(
-                    results = session.results,
+                    results = session.results.filterKeys { it in modes },
                     suggest = prefs.suggestions,
-                    onRetry = { session.retry(resolver, image) },
+                    onRetry = {
+                        val enabled = enabledModes()
+                        if (enabled.isEmpty()) finish() else session.retry(resolver, image, enabled)
+                    },
                     onEdit = session::edit,
                     onCopy = { text ->
                         runCatching { copyPrivateText(this, "图片识别结果", text) }
@@ -118,9 +185,9 @@ private class ScanSession : ViewModel() {
         if (state.isEmpty()) run(resolver, image, modes)
     }
 
-    fun retry(resolver: ContentResolver, image: Uri) {
+    fun retry(resolver: ContentResolver, image: Uri, enabled: List<ScanMode>) {
         if (state.values.any { it == ScanResult.Working }) return
-        run(resolver, image, ScanMode.entries.filter { state[it] is ScanResult.Failure })
+        run(resolver, image, enabled.filter { state[it] is ScanResult.Failure })
     }
 
     private fun run(resolver: ContentResolver, image: Uri, modes: List<ScanMode>) {

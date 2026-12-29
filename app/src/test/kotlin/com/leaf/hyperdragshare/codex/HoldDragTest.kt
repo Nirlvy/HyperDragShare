@@ -64,8 +64,10 @@ class HoldDragTest {
             }
         }
         override fun isLongPressAllowed() = enabled
-        override fun onPressStarted(gestureId: Long, downAt: Long) {
+        override fun onDown(gestureId: Long, downAt: Long): Long? {
+            if (!enabled) return null
             origin = HoldOrigin(gestureId, downAt, scene)
+            return HoldDuration.DEFAULT_MS
         }
         override fun onLongPress(gestureId: Long, stableX: Float, stableY: Float) {
             assertEquals(100f, stableX, 0f)

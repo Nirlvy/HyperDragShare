@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import com.leaf.hyperdragshare.codex.HoldLog.Step
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -19,6 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [35])
@@ -84,7 +86,7 @@ class HoldLogTest {
         assertEquals(1, HoldLog.entries.value.count { it.step == Step.MOVE })
         val diagnostics = HoldDiagnostics()
         diagnostics.start(51L, true)
-        org.robolectric.shadows.ShadowLooper.shadowMainLooper().idleFor(2, java.util.concurrent.TimeUnit.SECONDS)
+        ShadowLooper.shadowMainLooper().idleFor(2, TimeUnit.SECONDS)
         HoldLog.clear()
         diagnostics.finish(51L, true, false)
         assertNull(HoldDiagnostics.recent.value)
@@ -98,6 +100,39 @@ class HoldLogTest {
         a.note(Step.COPIED)
         b.note(Step.OPEN_REQUESTED)
         assertFalse(HoldLog.entries.value.any { it.number != 0L })
+    }
+
+    @Test
+    fun shortPressDiagnosticsFollowTheOriginalDelayAndIgnoreOrdinaryTaps() {
+        enable()
+        val diagnostics = HoldDiagnostics()
+        val main = ShadowLooper.shadowMainLooper()
+        diagnostics.start(1, true, 500L)
+        main.idleFor(499, TimeUnit.MILLISECONDS)
+        diagnostics.finish(1, cancelled = false, visible = false)
+        val short = requireNotNull(HoldDiagnostics.recent.value)
+        assertEquals(HoldDiagnostics.Outcome.SHORT, short.outcome)
+        assertEquals(499L, short.durationMs)
+        assertTrue(short.messageFor(short.outcome).contains("0.5 秒"))
+
+        diagnostics.start(2, true, 500L)
+        main.idleFor(249, TimeUnit.MILLISECONDS)
+        diagnostics.finish(2, cancelled = false, visible = false)
+        assertSame(short, HoldDiagnostics.recent.value)
+
+        diagnostics.start(3, true, 500L)
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        diagnostics.mark(3, HoldDiagnostics.Outcome.SHOWN)
+        diagnostics.finish(3, cancelled = false, visible = true)
+        assertEquals(HoldDiagnostics.Outcome.SHOWN, HoldDiagnostics.recent.value?.outcome)
+
+        diagnostics.start(4, true, 3000L)
+        main.idleFor(2500, TimeUnit.MILLISECONDS)
+        diagnostics.finish(4, cancelled = false, visible = false)
+        val longer = requireNotNull(HoldDiagnostics.recent.value)
+        assertEquals(HoldDiagnostics.Outcome.SHORT, longer.outcome)
+        assertTrue(longer.messageFor(longer.outcome).contains("3 秒"))
+        assertTrue(short.messageFor(short.outcome).contains("0.5 秒"))
     }
 
     @Test

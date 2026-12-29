@@ -23,9 +23,10 @@ internal class LongPressGestureDetector(
     }
 
     interface Callback {
-        fun isLongPressAllowed(): Boolean
+        /** Snapshot this contact's delay, or return null if capture is disabled. */
+        fun onDown(gestureId: Long, downAt: Long): Long?
 
-        fun onPressStarted(gestureId: Long, downAt: Long) {}
+        fun isLongPressAllowed(): Boolean
 
         fun onLongPress(gestureId: Long, stableX: Float, stableY: Float)
 
@@ -51,8 +52,9 @@ internal class LongPressGestureDetector(
     private val touchSlop: Float = max(0f, touchSlop)
     private var timeoutRunnable: Runnable? = null
 
-    // Freeze the original early. Only a continuous two-second press can present it.
+    // Freeze the original early. Changes to the delay only apply to the next contact.
     private var downAt = 0L
+    private var holdDurationMs = HoldDuration.DEFAULT_MS
     private var confirmed = false
     private var deferred: Runnable? = null
     private var discardDeferred: (() -> Unit)? = null
@@ -91,10 +93,11 @@ internal class LongPressGestureDetector(
                 downY = y
                 latestX = x
                 latestY = y
-                if (callback != null && callback.isLongPressAllowed()) {
+                val duration = callback?.onDown(gestureId, downAt)
+                if (duration != null) {
+                    holdDurationMs = duration
                     state = State.PENDING_LONG_PRESS
                     val id = gestureId
-                    callback.onPressStarted(id, downAt)
                     val timer = Runnable { onTimeout(id) }
                     timeoutRunnable = timer
                     scheduler.postDelayed(timer, timeoutMillis)
@@ -113,12 +116,11 @@ internal class LongPressGestureDetector(
                     state = State.IGNORED_UNTIL_UP
                 } else if (state == State.CAPTURING_CONTENT && !confirmed) {
                     // Once the original is frozen, let the user start pulling slightly early.
-                    // Only finishHold may confirm it, and UP still discards it before 2 s.
+                    // Only finishHold may confirm it. UP still discards it before the deadline.
                     val elapsed = clock.now() - downAt
-                    val pulling = deferred != null && elapsed >= HOLD_DURATION_MS - PULL_LEAD_MS
-                    if (!pulling && elapsed < HOLD_DURATION_MS &&
-                        distanceSquared(x, y, downX, downY) > touchSlop * touchSlop
-                    ) {
+                    val pullLead = minOf(holdDurationMs / 4, MAX_PULL_LEAD_MS)
+                    val pulling = deferred != null && elapsed >= holdDurationMs - pullLead
+                    if (!pulling && distanceSquared(x, y, downX, downY) > touchSlop * touchSlop) {
                         rejectGesture()
                         notifyCancelledLocked()
                     }
@@ -187,7 +189,7 @@ internal class LongPressGestureDetector(
     @Synchronized
     private fun finishHold(id: Long) {
         if (!isCapturing(id) || confirmed) return
-        val remaining = HOLD_DURATION_MS - (clock.now() - downAt)
+        val remaining = holdDurationMs - (clock.now() - downAt)
         if (remaining > 0L) {
             expiry?.let { scheduler.postDelayed(it, remaining) }
             return
@@ -268,7 +270,7 @@ internal class LongPressGestureDetector(
             return
         }
         state = State.CAPTURING_CONTENT
-        val left = HOLD_DURATION_MS - (clock.now() - downAt)
+        val left = holdDurationMs - (clock.now() - downAt)
         if (left <= 0) return rejectGesture()
         val timer = Runnable { finishHold(id) }
         expiry = timer
@@ -301,8 +303,7 @@ internal class LongPressGestureDetector(
 
     companion object {
         const val PREFETCH_MS = 250L
-        const val HOLD_DURATION_MS = 2_000L
-        private const val PULL_LEAD_MS = 500L
+        private const val MAX_PULL_LEAD_MS = 500L
 
         private fun distanceSquared(x1: Float, y1: Float, x2: Float, y2: Float): Float {
             val dx = x1 - x2

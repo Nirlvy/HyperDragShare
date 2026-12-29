@@ -4,9 +4,11 @@ import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
@@ -16,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.view.allViews
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -27,7 +30,7 @@ import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 
-/** Exercise the log controls on the scan sheet test's native Compose frame clock. */
+/** Exercise settings controls on the scan sheet test's native Compose frame clock. */
 internal fun verifyHoldLogPreferences() {
     RuntimeEnvironment.setFontScale(1.5f)
     val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -83,6 +86,35 @@ internal fun verifyHoldLogPreferences() {
         assertTrue(nodes().any { label(it).contains("暂无记录") })
         tap("收起排查记录")
         assertFalse(nodes().any { label(it).contains("暂无记录") })
+
+        val settings = mutableStateOf(DragShareSettings.defaults())
+        activity.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                MiuixTheme(controller = theme) {
+                    Column(Modifier.padding(horizontal = 12.dp)) {
+                        HoldDurationPreference(settings.value) {
+                            it.saveLocal(activity)
+                            settings.value = it
+                        }
+                    }
+                }
+            }
+        }
+        advance()
+        fun slider() = nodes().single { it.config.getOrNull(SemanticsActions.SetProgress) != null }
+        val info = slider().config[SemanticsProperties.ProgressBarRangeInfo]
+        assertEquals(0.5f..3f, info.range)
+        assertEquals(24, info.steps)
+        assertEquals("2 秒", slider().config[SemanticsProperties.StateDescription])
+        val bounds = slider().boundsInRoot
+        assertTrue("inaccessible duration $bounds", bounds.width > 0 && bounds.height > 0 &&
+            bounds.left >= 0 && bounds.right <= 320 && bounds.top >= 0 && bounds.bottom <= 680)
+        for ((seconds, ms) in listOf(0.5f to 500L, 0.6f to 600L, 1.74f to 1700L, 3f to 3000L)) {
+            assertTrue(slider().config[SemanticsActions.SetProgress].action?.invoke(seconds) == true)
+            advance()
+            assertEquals(ms, DragShareSettings.readLocal(activity).holdDurationMs)
+            assertEquals(HoldDuration.label(ms), slider().config[SemanticsProperties.StateDescription])
+        }
     } finally {
         HoldLog.configure(host.get(), false)
         host.pause().stop().destroy()

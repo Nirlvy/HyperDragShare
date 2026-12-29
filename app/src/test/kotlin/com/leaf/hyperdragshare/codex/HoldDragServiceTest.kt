@@ -39,6 +39,7 @@ class HoldDragServiceTest {
         var role = "android.widget.TextView"
         var label = "Original"
         var description: String? = null
+        var frameBounds = Rect(30, 140, 250, 260)
         var password = false
         var longClick = false
         var unavailable = false
@@ -69,7 +70,7 @@ class HoldDragServiceTest {
                 text = label
                 contentDescription = description
                 owner?.let { Shadow.extract<ShadowAccessibilityNodeInfo>(this).setAccessibilityWindowInfo(it) }
-                setBoundsInScreen(Rect(30, 140, 250, 260))
+                setBoundsInScreen(frameBounds)
             }
         }
     }
@@ -81,17 +82,27 @@ class HoldDragServiceTest {
         var frame: Bitmap? = null
         var count = 0
         var failCapture = false
+        var deferred = false
+        var reply: (() -> Unit)? = null
+        var busy = false
         override fun capture(gestureId: Long, sourceBounds: Rect?, callback: RegionCapture.Callback?) {
             assertEquals(Rect(30, 140, 250, 260), sourceBounds)
             count++
-            if (failCapture) {
+            if (failCapture || busy) {
                 callback!!.onFailure(gestureId, IllegalStateException())
                 return
             }
             frame = Bitmap.createBitmap(220, 120, Bitmap.Config.ARGB_8888)
-            callback!!.onSuccess(gestureId, frame)
+            if (deferred) {
+                busy = true
+                val original = frame
+                reply = {
+                    busy = false
+                    callback!!.onSuccess(gestureId, original)
+                }
+            } else callback!!.onSuccess(gestureId, frame)
         }
-        override fun cancelAll() {}
+        override fun cancelAll() { busy = false }
     }
     private val screenshots = FakeRegion()
     private val controller = DragShareController(service, OverlayWindowPolicy.accessibility())
@@ -799,6 +810,135 @@ class HoldDragServiceTest {
         assertFalse(controller.isActive())
         assertFalse(cardClaimed())
         liftAndCheck(HoldDiagnostics.Outcome.SWITCHED)
+    }
+
+    private fun openFileMenu(): List<ShareTarget> {
+        window.label = "读书会-扫码测试.png"
+        press()
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        source.onPointerEvent(MotionEvent.ACTION_MOVE, 112f, service.resources.displayMetrics.heightPixels - 38f, 3200L)
+        main.idleFor(300, TimeUnit.MILLISECONDS)
+        val items = ReflectionHelpers.getField<List<android.view.View>>(controller, "menuItems")
+        return items.map { it.tag as ShareTarget }
+    }
+
+    @Test
+    fun aFileNameExposedAsTextCanScanItsTileWithoutLosingSegmentation() {
+        val menu = openFileMenu()
+        assertTrue(menu.any { it.isTextSegmentation() })
+        assertTrue(menu.any { it.key() == DropTools.RECOGNIZE })
+        assertEquals(1, screenshots.count)
+        assertFalse(HoldLog.report(service).contains(window.label))
+        source.cancel()
+        main.idle()
+        assertTrue(screenshots.frame!!.isRecycled)
+    }
+
+    @Test
+    fun smallFilenameOnlyOffersExplicitImagePickingWithoutCapturingNeighbours() {
+        window.frameBounds = Rect(30, 178, 250, 218)
+        val menu = openFileMenu()
+        assertTrue(menu.any { it.isTextSegmentation() })
+        assertTrue(menu.any { it.key() == DropTools.PICK_SCAN })
+        assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun screenshotFailureDoesNotRemoveTheOriginalFilenameOrOfferABrokenScan() {
+        screenshots.failCapture = true
+        val menu = openFileMenu()
+        assertTrue(menu.any { it.isTextSegmentation() })
+        assertTrue(menu.any { it.key() == DropTools.PICK_SCAN })
+        assertFalse(menu.any { it.key() == DropTools.RECOGNIZE })
+        assertEquals(1, screenshots.count)
+    }
+
+    @Test
+    fun unresolvedFilenameCropNeverBlocksTheNextPictureOnAShortHold() {
+        service.getSharedPreferences("drag_share_settings", 0).edit().putLong("hold_duration_ms", 500L).commit()
+        window.label = "photo.png"
+        screenshots.deferred = true
+        press()
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 501L)
+        main.idle()
+        val old = screenshots.frame!!
+        screenshots.deferred = false
+        window.reads = 0
+        press("android.widget.ImageView")
+        requireNotNull(screenshots.reply).invoke()
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        assertTrue(old.isRecycled)
+        assertFalse(screenshots.frame!!.isRecycled)
+        assertTrue(controller.isActive())
+    }
+
+    @Test
+    fun changingToTextOnlyWhileTheNodeLookupFinishesPreventsSampling() {
+        window.label = "photo.png"
+        val gate = java.util.concurrent.CountDownLatch(1)
+        worker.submit { gate.await(5, TimeUnit.SECONDS) }
+        source.onPointerEvent(MotionEvent.ACTION_DOWN, 100f, 200f, 1L)
+        main.idleFor(250, TimeUnit.MILLISECONDS)
+        gate.countDown()
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+        service.getSharedPreferences("drag_share_settings", 0).edit()
+            .putString("app_rules", "sample.app=TEXT").commit()
+        main.idleFor(1750, TimeUnit.MILLISECONDS)
+        assertEquals(0, screenshots.count)
+        assertTrue(controller.isActive())
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
+        assertEquals(window.label, content.text)
+        assertNull(content.fileScan)
+    }
+
+    @Test
+    fun aLateFilenameCropCannotCaptureThePopupOrReplaceTheOriginalText() {
+        window.label = "photo.png"
+        screenshots.deferred = true
+        press()
+        openMenu("sample.app")
+        requireNotNull(screenshots.reply).invoke()
+        main.idleFor(1000, TimeUnit.MILLISECONDS)
+        assertTrue(screenshots.frame!!.isRecycled)
+        val session = ReflectionHelpers.getField<Any>(controller, "session")
+        val content = ReflectionHelpers.getField<CapturedContent>(session, "payload")
+        assertEquals("photo.png", content.text)
+        assertFalse(content.fileScan!!.hasCrop())
+        assertTrue(HoldLog.entries.value.any { it.step == HoldLog.Step.FILE_PICK })
+    }
+
+    @Test
+    fun textOnlyRulesNeverSampleOrOfferFileScanning() {
+        service.getSharedPreferences("drag_share_settings", 0).edit()
+            .putString("app_rules", "sample.app=TEXT").commit()
+        val menu = openFileMenu()
+        assertTrue(menu.any { it.isTextSegmentation() })
+        assertFalse(menu.any { it.key() == DropTools.PICK_SCAN || it.key() == DropTools.RECOGNIZE })
+        assertEquals(0, screenshots.count)
+    }
+
+    @Test
+    fun aChangedDurationAppliesAtTheNextDownWithoutRestartingTheService() {
+        val prefs = service.getSharedPreferences("drag_share_settings", 0)
+        prefs.edit().putLong("hold_duration_ms", 800L).commit()
+        press()
+        prefs.edit().putLong("hold_duration_ms", 500L).commit()
+        main.idleFor(549, TimeUnit.MILLISECONDS)
+        assertFalse(controller.isActive())
+        main.idleFor(1, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
+        source.onPointerEvent(MotionEvent.ACTION_UP, 100f, 200f, 801L)
+        main.idle()
+        window.reads = 0
+        press("android.widget.ImageView")
+        main.idleFor(249, TimeUnit.MILLISECONDS)
+        assertFalse(controller.isActive())
+        main.idleFor(1, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isActive())
     }
 
     @Test

@@ -24,11 +24,54 @@ class DragModeTest {
             val current = DragShareSettings.readLocal(app)
             val provider = current.toPortalBundle()
             assertTrue(current.isAccessibilityCaptureMode())
+            assertEquals(2000L, current.holdDurationMs)
             assertEquals(DragShareSettings.CONTENT_CAPTURE_ACCESSIBILITY, provider.getInt("content_capture_mode"))
             assertTrue(provider.getBoolean("hold_drag"))
             assertFalse(provider.getBoolean("quick_drag"))
             assertEquals(DragShareSettings.PREVIEW_IMMEDIATE, provider.getInt("preview_trigger"))
         }
+    }
+
+    @Test
+    fun durationClampsBeforeRoundingAndSurvivesLocalAndPortalReads() {
+        val storage = app.getSharedPreferences("drag_share_settings", android.content.Context.MODE_PRIVATE)
+        for ((input, expected) in listOf(
+            Long.MIN_VALUE to 500L, 549L to 500L, 550L to 600L, 1349L to 1300L,
+            1350L to 1400L, 2950L to 3000L, Long.MAX_VALUE to 3000L,
+        )) {
+            storage.edit().putLong("hold_duration_ms", input).apply()
+            assertEquals(expected, DragShareSettings.readLocal(app).holdDurationMs)
+            prefs { putLong("hold_duration_ms", input) }.saveLocal(app)
+            assertEquals(expected, storage.getLong("hold_duration_ms", -1L))
+            val provider = DragShareSettings.readLocal(app).toPortalBundle()
+            assertEquals(expected, DragShareSettings.fromBundle(provider).holdDurationMs)
+        }
+    }
+
+    @Test
+    fun durationIsIndependentOfLegacyTimeoutAndOtherPreferences() {
+        val storage = app.getSharedPreferences("drag_share_settings", android.content.Context.MODE_PRIVATE)
+        storage.edit().putInt("accessibility_long_press_timeout_millis", 600).apply()
+        val old = DragShareSettings.readLocal(app)
+        assertEquals(2000L, old.holdDurationMs)
+        val changed = old.toBundle().apply { putLong("hold_duration_ms", 1700L) }
+        DragShareSettings.fromBundle(changed).saveLocal(app)
+        DragShareSettings.setPause(app, true)
+        val reread = DragShareSettings.readLocal(app)
+        assertTrue(reread.isPaused())
+        assertEquals(1700L, reread.holdDurationMs)
+        assertEquals(600, reread.accessibilityLongPressTimeoutMillis)
+    }
+
+    @Test
+    fun everySelectableDurationHasItsOwnSecondsLabel() {
+        val durations = 500L..3000L step 100L
+        assertEquals(26, durations.map(HoldDuration::label).distinct().size)
+        for (ms in durations) assertEquals(ms, HoldDuration.normalize(ms))
+        assertEquals("0.5 秒", HoldDuration.label(500L))
+        assertEquals("1.9 秒", HoldDuration.label(1900L))
+        assertEquals("2 秒", HoldDuration.label(2000L))
+        assertEquals("3 秒", HoldDuration.label(3000L))
     }
 
     @Test

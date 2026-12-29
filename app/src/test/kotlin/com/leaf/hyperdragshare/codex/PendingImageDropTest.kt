@@ -1,6 +1,8 @@
 package com.leaf.hyperdragshare.codex
 
 import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Rect
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -14,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper.shadowMainLooper
 import org.robolectric.shadows.ShadowToast
@@ -58,7 +61,76 @@ class PendingImageDropTest {
         return bitmap
     }
 
-    private fun drop(save: Boolean = false) {
+    private fun filenamePreview(crop: Boolean = true): Bitmap? {
+        settings.saveLocal(app)
+        val filename = "photo.png"
+        val box = Rect(10, 20, 250, if (crop) 200 else 60)
+        val node = AccessibilityNodeSnapshot(
+            bounds = box, packageName = "sample.app", className = "android.widget.TextView", text = filename,
+        )
+        val candidate = AccessibilityCandidate(AccessibilityCandidate.Kind.TEXT, node, filename, false)
+        val scan = requireNotNull(FilenameScan.forText(candidate, listOf(node), 360, 720, 1f, settings, true))
+        val bitmap = scan.bounds?.let { Bitmap.createBitmap(it.width(), it.height(), Bitmap.Config.ARGB_8888) }
+        if (bitmap != null) scan.offer(bitmap)
+        controller.show(CapturedContent.text(filename, node.packageName, box, scan), 100f, 100f, settings)
+        controller.onRootDragSessionStarted(100f, 100f)
+        assertTrue(callbacks.isEmpty())
+        return bitmap
+    }
+
+    @Test
+    fun scanStagesOnlyAfterTheDropAndNeverIncludesTheFilename() {
+        val bitmap = requireNotNull(filenamePreview())
+        drop(key = DropTools.RECOGNIZE)
+        assertNotNull(anchor)
+        assertFalse(bitmap.isRecycled)
+        assertNull(shadowOf(app).nextStartedActivity)
+        callbacks.single().onStaged(first)
+        main.idle()
+        val scan = shadowOf(app).nextStartedActivity
+        assertEquals(ScanActivity::class.java.name, scan.component?.className)
+        assertNull(scan.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(first, scan.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        assertTrue(bitmap.isRecycled)
+        assertNull(anchor)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun filenameCopyDiscardsTheCropWithoutStagingOrSharingIt() {
+        val bitmap = requireNotNull(filenamePreview())
+        drop(key = DragShareSettings.TARGET_COPY_TEXT)
+        assertEquals("photo.png", clipboard.primaryClip!!.getItemAt(0).text)
+        assertNull(clipboard.primaryClip!!.getItemAt(0).uri)
+        assertTrue(bitmap.isRecycled)
+        assertTrue(callbacks.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun filenamePickerReceivesNoPageData() {
+        assertNull(filenamePreview(crop = false))
+        drop(key = DropTools.PICK_SCAN)
+        val picker = shadowOf(app).nextStartedActivity
+        assertEquals(ScanActivity::class.java.name, picker.component?.className)
+        assertNull(picker.extras)
+        assertNull(picker.data)
+        assertTrue(callbacks.isEmpty())
+    }
+
+    @Test
+    fun disablingImagesDuringStagingRejectsTheLateScan() {
+        val bitmap = requireNotNull(filenamePreview())
+        drop(key = DropTools.RECOGNIZE)
+        DragShareSettings.fromBundle(Bundle().apply { putBoolean("image_sharing_enabled", false) }).saveLocal(app)
+        callbacks.single().onStaged(first)
+        main.idle()
+        assertTrue(bitmap.isRecycled)
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertNull(anchor)
+    }
+
+    private fun drop(save: Boolean = false, key: String? = null) {
         fun pointer(action: Int, x: Float, y: Float) {
             controller.acceptPointerEvent(action, x, y, SystemClock.uptimeMillis(), "root")
             main.idle()
@@ -68,7 +140,11 @@ class PendingImageDropTest {
         val items = ReflectionHelpers.getField<List<View>>(controller, "menuItems")
         val item = items.first {
             val target = it.tag as ShareTarget
-            if (save) target.isSaveToLocal() else target.isCopyImageToClipboard()
+            when {
+                key != null -> target.key() == key
+                save -> target.isSaveToLocal()
+                else -> target.isCopyImageToClipboard()
+            }
         }
         val position = IntArray(2)
         item.getLocationOnScreen(position)

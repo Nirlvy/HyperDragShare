@@ -25,7 +25,10 @@ internal class HoldOrigin(
     fun matchesScene(scene: Long): Boolean = scene == sceneAtDown
 
     fun canSample(gesture: Long, scene: Long, now: Long): Boolean =
-        gesture == id && matchesScene(scene) && source == null && now - downAt in 0..SAMPLE_LIMIT_MS
+        source == null && withinSampleWindow(gesture, scene, now)
+
+    fun withinSampleWindow(gesture: Long, scene: Long, now: Long): Boolean =
+        gesture == id && matchesScene(scene) && now - downAt in 0..SAMPLE_LIMIT_MS
 
     // Called on the main thread, in order with window events.
     fun freeze(gesture: Long, scene: Long, now: Long, pkg: String?): Boolean {

@@ -11,7 +11,7 @@ internal class HoldDiagnostics {
     enum class Outcome(val message: String) {
         PENDING("收到了按下事件，长按计时未完成"),
         DISABLED("识别未启动，请检查暂停状态、横屏开关和 Root 输入"),
-        SHORT("松手时还没满 2 秒，请等小窗出现再拖动"),
+        SHORT("松手时还未达到设定的长按时长，请等小窗出现再拖动"),
         MOVED("按住时移动过远，请先保持手指不动"),
         LOOKUP("未及时完成内容识别"),
         UNSTABLE("取样前页面已变化或取样超时，未使用后出现的菜单"),
@@ -33,7 +33,17 @@ internal class HoldDiagnostics {
         SHOWN("小窗已显示"),
     }
 
-    data class Result(val time: Long, val durationMs: Long, val outcome: Outcome, val number: Long)
+    data class Result(
+        val time: Long,
+        val durationMs: Long,
+        val outcome: Outcome,
+        val number: Long,
+        val holdDurationMs: Long,
+    ) {
+        fun messageFor(reason: Outcome): String = if (reason == Outcome.SHORT) {
+            "松手时还没满 ${HoldDuration.label(holdDurationMs)}，请等小窗出现再拖动"
+        } else reason.message
+    }
 
     private var current: Long? = null
     private var trace: HoldLog.Trace? = null
@@ -42,12 +52,19 @@ internal class HoldDiagnostics {
     fun traceFor(id: Long): HoldLog.Trace? = trace.takeIf { current == id }
 
     private var startTime = 0L
+    private var holdDurationMs = HoldDuration.DEFAULT_MS
     private var outcome = Outcome.PENDING
 
     @Synchronized
-    fun start(id: Long, enabled: Boolean) {
+    fun start(
+        id: Long,
+        enabled: Boolean,
+        holdDurationMs: Long = HoldDuration.DEFAULT_MS,
+        downAt: Long = SystemClock.uptimeMillis(),
+    ) {
         current = id
-        startTime = SystemClock.uptimeMillis()
+        startTime = downAt
+        this.holdDurationMs = holdDurationMs
         trace = HoldLog.begin(startTime)
         outcome = if (enabled) Outcome.PENDING else Outcome.DISABLED
     }
@@ -66,14 +83,14 @@ internal class HoldDiagnostics {
         if (!DragShareLog.isDebugEnabled()) return
         val duration = SystemClock.uptimeMillis() - startTime
         // Going back to the app and checking the result must not replace it with a tap.
-        if (duration < 1_000L) return
+        if (duration < minOf(holdDurationMs / 2, 1_000L)) return
         val reason = when {
             outcome == Outcome.MOVED || outcome == Outcome.SWITCHED || outcome == Outcome.DISABLED ||
                 outcome == Outcome.VIDEO -> outcome
             cancelled -> Outcome.CANCELLED
             visible -> Outcome.SHOWN
             outcome == Outcome.SHOWN -> Outcome.CANCELLED
-            duration < LongPressGestureDetector.HOLD_DURATION_MS &&
+            duration < holdDurationMs &&
                 (outcome == Outcome.HELD || outcome == Outcome.LOOKUP || outcome == Outcome.PENDING) -> Outcome.SHORT
             else -> outcome
         }
@@ -82,7 +99,7 @@ internal class HoldDiagnostics {
             if (!owner.isCurrent() || !DragShareLog.isDebugEnabled()) return
             if (reason == Outcome.SHOWN) owner.note(HoldLog.Step.UP)
             else owner.note(HoldLog.Step.END, reason)
-            last.value = Result(System.currentTimeMillis(), duration, reason, owner.number)
+            last.value = Result(System.currentTimeMillis(), duration, reason, owner.number, holdDurationMs)
         }
     }
 

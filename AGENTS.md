@@ -11,7 +11,7 @@
 ## 工程基线
 
 - 工程类型：Android LSPosed 模块，源码全 Kotlin（JVM 17），minSdk 33，targetSdk 34，compileSdk 37。
-- 当前版本为 `1.9.15`，`versionCode 100`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
+- 当前版本为 `1.9.16`，`versionCode 101`。应用 ID 为 `com.nirlvy.hyperdragshare`。保留 `com.leaf.hyperdragshare.codex` 源码命名空间和 JNI 类名，运行时用 `BuildConfig.APPLICATION_ID` 构造模块包名和 Provider authority。
 - 已验证宿主：传送门 `4.2.1`，包名 `com.miui.contentextension`。
 - Xposed API：libxposed 102（`io.github.libxposed:api`），入口为
   `com.leaf.hyperdragshare.codex.DragShareModule`，模块元数据在
@@ -116,7 +116,7 @@
     退出码 255），`am startservice` 只作为第二次尝试；两条路都失败时不要再等上报超时。框架 binder 已经回答的检测项要立即填进卡片，
     不能让整张卡片等满握手超时。
 
-17. 只有完整长按 2 秒才能显示预览。预取等待期不得锁背景、注册近手传感器、
+17. 只有达到本次按下时确定的长按时长才能显示预览。预取等待期不得锁背景、注册近手传感器、
     查询分享目标或暂存 PNG。UP/CANCEL 不可触发
     新预览。冷启动接管已按下的手指时保留原起点，真实的新 DOWN 必须丢弃旧内容。暂停期间保留
     激活检测与输入源，按截止时间恢复，不能读取新的无障碍内容。
@@ -132,16 +132,17 @@
     识图扫码与暂存共用半屏结果界面，按旧隐藏设置分别控制本机识别项。命中网页须明确点按才能打开。
     回归见 `MenuViewportTest`、`PickerTargetsTest`、`ActionIconTest` 和 `ImageRecognitionTest`。
 
-20. 新装和升级只保留长按 2 秒。旧手势、来源及时间设置不能改变触发方式。按应用的 EDGE、DRAG 规则
+20. 新装和升级只保留长按。默认 2 秒，允许在 0.5 到 3 秒内按 0.1 秒刻度调整。旧手势、来源及时间设置不能改变触发方式。按应用的 EDGE、DRAG 规则
     恢复为跟随全局，保留禁用与图文限制。识别图片文件名时保留正文、链接和独立文字的优先级。
     只取边界明确的图像。图片内重复的同名标签与普通文件名行分开测试，自动取字不能吞掉横图的扫码入口。
-    复测时检查实际图文菜单及匿名来源记录。命中明确播放器时不截取、不回退到 OCR，也不声明接管原应用手势。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
+    图片文件名的可选画面只保留到相应手势结束，只有主动投放到识别入口才允许写入私有暂存。无可用画面时走系统单图选择器。
+    回归见 `FilenameScanTest`、`FileScanPickerTest` 和 `PendingImageDropTest`。复测时检查实际菜单及匿名来源记录。命中明确播放器时不截取、不回退到 OCR，也不声明接管原应用手势。相关测试见 `DragModeTest`、`LongPressGestureDetectorTest`
     和 `QuickDragTest`。暂存、扫码、自定义动作分别见 `ShelfStoreTest`、`LocalScannerTest`、
     `ScanWebLinkTest` 和 `CustomActionsTest`。
 
 21. 预取只读当前窗口的起手目标，锁定后不得用菜单内容替换。
-    满 2 秒前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
-    仅在原内容已锁定且稳定按住 1.5 秒后允许提前起拖，确认时间仍为 2 秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
+    达到设定时长前不得挂窗、暂存文件、识字或阻断背景。抬手、换指、切换应用和中断时释放未交付图像。
+    仅在原内容已锁定且进入设定时长最后四分之一时允许提前起拖，最多提前 500 毫秒。该移动只定位小窗，出窗后需要继续拖动才能选择目标。
     已锁定后同包菜单不能替换原图文，跨应用或已知原窗口消失均取消。仅凭同包名不能豁免自身设置页。
     按窗口类型、编号及焦点区分预览和临时浮层。异包通知后保留的拖动，在焦点变化及松手投递前复核原窗口。
     窗口判定取消后，已排队的松手操作也必须失效。仅中断反馈时保留已确认拖动。服务解绑与销毁必须清理输入。
@@ -211,7 +212,7 @@
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-当前有 361 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
+当前有 389 个自动化测试。`ScanSheetTest` 先验证半屏布局与结果切换，再用同一 Compose 帧时钟运行 `verifyHoldLogPreferences`。默认使用 API 35 合并资源。应用端无须加载测试代码。本地调试 APK 输出到
 `app\build\outputs\apk\debug\app-debug.apk`。交付新的可安装行为时同步递增
 `versionCode` 和 `versionName`；纯文档修改不要求增版。
 

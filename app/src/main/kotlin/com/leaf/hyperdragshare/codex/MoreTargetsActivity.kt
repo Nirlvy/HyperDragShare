@@ -32,6 +32,8 @@ import kotlinx.coroutines.withContext
 internal object DropTools {
     const val SHELF = "builtin:shelf"
     const val RECOGNIZE = "builtin:recognize"
+    // Gesture-only alternative to RECOGNIZE. It has no separate visibility setting.
+    const val PICK_SCAN = "builtin:pick_scan"
     // Existing installations may have hidden just one of the two original actions.
     const val OCR = "builtin:ocr"
     const val QR = "builtin:qr"
@@ -41,6 +43,12 @@ internal object DropTools {
 
     fun visible(context: Context, prefs: DragShareSettings, image: Boolean): List<ShareTarget> =
         keys.filter { (image || it == SHELF) && prefs.isTargetVisible(it) }.map { target(context, it, prefs) }
+
+    fun fileScan(context: Context, prefs: DragShareSettings, pick: Boolean): ShareTarget {
+        if (!pick) return target(context, RECOGNIZE, prefs)
+        val title = if (prefs.isTargetVisible(QR)) "选图扫码" else "选图提字"
+        return ShareTarget.action(PICK_SCAN, title, ActionIcon.RECOGNIZE.drawable(context))
+    }
 
     fun setVisible(hidden: MutableSet<String>, key: String?, checked: Boolean) {
         if (key == null) return

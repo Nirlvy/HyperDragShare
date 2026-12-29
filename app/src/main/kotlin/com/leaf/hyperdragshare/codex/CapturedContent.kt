@@ -11,6 +11,7 @@ internal class CapturedContent private constructor(
     val sourcePackage: String?,
     sourceBounds: Rect?,
     val bitmapOwnedByDragShare: Boolean,
+    val fileScan: FilenameScan? = null,
 ) {
     enum class Kind {
         TEXT,
@@ -20,6 +21,7 @@ internal class CapturedContent private constructor(
     val sourceBounds: Rect? = if (sourceBounds == null) null else Rect(sourceBounds)
 
     fun recycleIfOwned() {
+        fileScan?.discard()
         if (bitmapOwnedByDragShare && bitmap != null && !bitmap.isRecycled) bitmap.recycle()
     }
 
@@ -31,11 +33,13 @@ internal class CapturedContent private constructor(
         /** Only for the picker after a real image has already been staged by the module. */
         fun stagedImage(): CapturedContent = CapturedContent(Kind.IMAGE, null, null, null, null, false)
 
-        fun text(value: String?, sourcePackage: String?, sourceBounds: Rect?): CapturedContent? {
+        fun text(
+            value: String?, sourcePackage: String?, sourceBounds: Rect?, fileScan: FilenameScan? = null,
+        ): CapturedContent? {
             if (value == null || value.trim().isEmpty()) {
                 return null
             }
-            return CapturedContent(Kind.TEXT, value, null, sourcePackage, sourceBounds, false)
+            return CapturedContent(Kind.TEXT, value, null, sourcePackage, sourceBounds, false, fileScan)
         }
 
         fun image(

@@ -244,8 +244,9 @@ class DragShareAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun isAccessibilityCaptureEnabled(): Boolean {
-        val settings = DragShareSettings.readLocal(this)
+    internal fun isAccessibilityCaptureEnabled(
+        settings: DragShareSettings = DragShareSettings.readLocal(this),
+    ): Boolean {
         return isAccessibilityRuntimeEnabled(settings) &&
             (settings.imageSharingEnabled || settings.textSharingEnabled) &&
             !settings.isPaused() &&
@@ -317,7 +318,12 @@ class DragShareAccessibilityService : AccessibilityService() {
             val candidate = selection?.candidate ?: return selection
             if (candidate.sourcePackage != source) return AccessibilityCandidateSelector.Selection(null)
             trace("gesture=$gestureId selected=${candidate.kind} nodes=${snapshots.size}")
-            return selection
+            val fileScan = FilenameScan.forText(
+                candidate, snapshots, screen[0], screen[1], density, settings, complete = !budget.exhausted && !budget.incomplete,
+            )
+            return if (fileScan == null) selection else AccessibilityCandidateSelector.Selection(
+                candidate, fileScan = fileScan,
+            )
         } catch (error: RuntimeException) {
             onMiss(Outcome.WINDOW_READ_FAILED)
             DragShareLog.w(TAG, "gesture=$gestureId window snapshot failed", error)
@@ -475,7 +481,9 @@ class DragShareAccessibilityService : AccessibilityService() {
         snapshots: MutableList<AccessibilityNodeSnapshot>,
         budget: TraversalBudget,
     ) {
-        if (node == null || budget.exhausted || depth > MAX_NODE_DEPTH) {
+        if (budget.exhausted) return
+        if (node == null || depth > MAX_NODE_DEPTH) {
+            budget.incomplete = true
             return
         }
         budget.nodeCount++
@@ -624,6 +632,7 @@ class DragShareAccessibilityService : AccessibilityService() {
         var nodeCount: Int = 0
 
         var exhausted: Boolean = false
+        var incomplete: Boolean = false
     }
 
     companion object {

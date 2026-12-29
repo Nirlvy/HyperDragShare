@@ -54,7 +54,10 @@ internal class DragShareSettings(
     val hapticFeedback: Boolean = true,
     appRules: String = "",
     val customActions: String = "",
+    holdDurationMs: Long = HoldDuration.DEFAULT_MS,
 ) {
+    val holdDurationMs = HoldDuration.normalize(holdDurationMs)
+
     val previewTrigger = when (previewTrigger) {
         PREVIEW_IMMEDIATE, PREVIEW_TOWARD_MENU, PREVIEW_EDGE -> previewTrigger
         else -> PREVIEW_AFTER_MOVE
@@ -429,6 +432,7 @@ internal class DragShareSettings(
             .putString(KEY_APP_RULES, appRules)
             .remove(KEY_QUICK_DRAG)
             .putBoolean(KEY_HOLD_DRAG, true)
+            .putLong(KEY_HOLD_DURATION_MS, holdDurationMs)
             .apply()
         DragShareLog.configure(this)
         HoldLog.configure(context, debugEnabled)
@@ -511,6 +515,7 @@ internal class DragShareSettings(
         result.putString(KEY_APP_RULES, appRules)
         result.putBoolean(KEY_QUICK_DRAG, false)
         result.putBoolean(KEY_HOLD_DRAG, true)
+        result.putLong(KEY_HOLD_DURATION_MS, holdDurationMs)
         result.putString(KEY_CUSTOM_ACTIONS, customActions)
         return result
     }
@@ -743,6 +748,7 @@ internal class DragShareSettings(
         private const val KEY_APP_RULES = "app_rules"
         private const val KEY_QUICK_DRAG = "quick_drag"
         private const val KEY_HOLD_DRAG = "hold_drag"
+        private const val KEY_HOLD_DURATION_MS = "hold_duration_ms"
         private const val KEY_CUSTOM_ACTIONS = "custom_actions"
         private const val KEY_SHARED_COPY_LOCATION = "shared_copy_location"
 
@@ -875,6 +881,7 @@ internal class DragShareSettings(
                 preferences.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 preferences.getString(KEY_APP_RULES, "").orEmpty(),
                 customActions = CustomActions.encoded(context),
+                holdDurationMs = preferences.getLong(KEY_HOLD_DURATION_MS, HoldDuration.DEFAULT_MS),
             )
         }
 
@@ -1007,6 +1014,7 @@ internal class DragShareSettings(
                 bundle.getBoolean(KEY_HAPTIC_FEEDBACK, true),
                 bundle.getString(KEY_APP_RULES, "").orEmpty(),
                 customActions = bundle.getString(KEY_CUSTOM_ACTIONS, "").orEmpty(),
+                holdDurationMs = bundle.getLong(KEY_HOLD_DURATION_MS, HoldDuration.DEFAULT_MS),
             )
         }
 

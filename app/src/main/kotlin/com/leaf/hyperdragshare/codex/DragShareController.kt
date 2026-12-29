@@ -403,7 +403,7 @@ internal class DragShareController(
             if (active) {
                 startBackgroundBlockerIfEnabled()
                 if (!portal) {
-                    // The last half-second of motion can position the preview, but cannot
+                    // Early motion can position the preview, but cannot
                     // select a target that was not yet visible to the user.
                     session?.canDrop = canDrop
                     session?.holdPreviewPoint = PointF(x, y)
@@ -459,6 +459,7 @@ internal class DragShareController(
             discardPendingPreview()
             active = false
             session?.cancelled = true
+            session?.payload?.fileScan?.discard()
             stopEdgeScroll()
             backgroundTouchBlocker.stop()
             discardPendingLaunch()
@@ -481,6 +482,7 @@ internal class DragShareController(
                 duplicateStartLogged = true
                 log("duplicate Taplus start ignored during active drag")
             }
+            payload.fileScan?.discard()
             return
         }
         active = false
@@ -529,7 +531,7 @@ internal class DragShareController(
         val rule = AppRule.resolve(settings, source)
         // Keep the host suppressed until UP, even if a per-app rule rejects this content.
         if (!rule.allows(waiting.payload.isImage())) return
-        // The service has already confirmed the two-second hold. Nothing else arms this preview.
+        // The service has already confirmed the configured hold. Nothing else arms this preview.
         trigger = if (portal) settings.previewTrigger else DragShareSettings.PREVIEW_IMMEDIATE
         waiting.ready = true
         if (trigger == DragShareSettings.PREVIEW_EDGE) refreshDisplayGeometry()
@@ -738,7 +740,12 @@ internal class DragShareController(
             val image = payload?.isImage() == true
             val ordered = ShareTargetRepository.applySettings(context, queried, settings, image)
             val actions = if (image) emptyList() else QuickMenu.textActions(context, settings, payload?.text)
-            QuickMenu.arrange(context, ordered + DropTools.visible(context, settings, image),
+            val tools = DropTools.visible(context, settings, image).toMutableList()
+            val scan = payload?.fileScan
+            if (scan != null && FilenameScan.enabled(settings, payload.sourcePackage)) {
+                tools.add(DropTools.fileScan(context, settings, pick = !scan.hasCrop()))
+            }
+            QuickMenu.arrange(context, ordered + tools,
                 settings, image, actions, menuViewport().slots)
         } catch (error: Throwable) {
             log("share target query failed", error)
@@ -1903,7 +1910,10 @@ internal class DragShareController(
         // accessibility overlay has been removed. Keep the passive overlay attached through
         // the user-selected launch, then clean it up in the same main-thread turn.
         if (allowShare && target != null && finished != null) {
-            if (!finished.payload.isImage() ||
+            val scan = finished.payload.fileScan
+            if (scan != null && (target.key() == DropTools.RECOGNIZE || target.key() == DropTools.PICK_SCAN)) {
+                startFilenameScan(finished, scan, target)
+            } else if (!finished.payload.isImage() ||
                 target.isSaveToLocal() ||
                 finished.stagedUri != null
             ) {
@@ -1922,7 +1932,75 @@ internal class DragShareController(
         } else if (finished != null && finished.pendingTarget == null) {
             finished.cancelled = true
         }
+        finished?.payload?.fileScan?.discard()
         removeGestureViews(true)
+    }
+
+    private fun mayScanFile(owner: Session): Boolean {
+        val latest = DragShareSettings.readLocal(context)
+        val pkg = owner.payload.sourcePackage
+        return !destroyed && session === owner && !owner.cancelled &&
+            FilenameScan.enabled(latest, pkg) && !AccessibilityBlacklist.isBlocked(context, latest, pkg) &&
+            owner.canDrop?.invoke() != false
+    }
+
+    // Only this explicit drop can stage the optional crop. It is never attached to text shares.
+    private fun startFilenameScan(owner: Session, scan: FilenameScan, target: ShareTarget) {
+        if (!mayScanFile(owner)) {
+            owner.cancelled = true
+            owner.trace?.note(Step.ABANDONED)
+            return
+        }
+        if (target.key() == DropTools.PICK_SCAN) {
+            openFilenameScan(owner, null)
+            return
+        }
+        val bitmap = scan.take() ?: return
+        owner.trace?.note(Step.STAGING)
+        owner.pendingTarget = target
+        keepOverlayForPendingLaunch(owner)
+        val callback = object : ImageStagingClient.Callback {
+            override fun onStaged(staged: Uri?) {
+                bitmap.recycle()
+                mainHandler.post {
+                    if (session !== owner || owner.pendingTarget !== target) return@post
+                    if (staged == null) {
+                        discardPendingLaunch(owner, Step.IMAGE_FAILED)
+                        showToast("图片准备失败")
+                    } else if (!mayScanFile(owner)) {
+                        discardPendingLaunch(owner)
+                    } else {
+                        owner.pendingTarget = null
+                        openFilenameScan(owner, staged)
+                        discardPendingLaunch(owner)
+                    }
+                }
+            }
+
+            override fun onFailure(error: Throwable?) = onStaged(null)
+        }
+        try {
+            stageImage(context, bitmap, callback)
+        } catch (error: RuntimeException) {
+            callback.onFailure(error)
+        }
+    }
+
+    private fun openFilenameScan(owner: Session, staged: Uri?) {
+        owner.trace?.note(Step.ACTION)
+        try {
+            if (staged == null) ScanActivity.pick(context)
+            else context.startActivity(
+                Intent(context, ScanActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(Intent.EXTRA_STREAM, staged),
+            )
+            owner.trace?.note(Step.OPEN_REQUESTED)
+        } catch (_: RuntimeException) {
+            owner.trace?.note(Step.FAILED)
+            showToast("无法打开图片识别")
+        }
+        owner.cancelled = true
     }
 
     private fun logGestureEnd(
@@ -2001,6 +2079,10 @@ internal class DragShareController(
 
     private fun cancelGestureOnMain(reason: Step = Step.CANCEL) {
         discardPendingPreview()
+        session?.payload?.fileScan?.let {
+            it.discard()
+            if (!active) discardPendingLaunch()
+        }
         if (!active) {
             return
         }

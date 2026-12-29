@@ -18,6 +18,8 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import java.io.IOException
+import java.util.concurrent.Callable
 import kotlin.math.roundToInt
 
 internal object LocalScanner {
@@ -40,7 +42,21 @@ internal object LocalScanner {
     }
 
     fun loadImage(resolver: ContentResolver, uri: Uri): Bitmap {
-        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+        val source = if (ImageStagingClient.isOwnAuthority(uri)) {
+            ImageDecoder.createSource(resolver, uri)
+        } else {
+            require(uri.scheme == ContentResolver.SCHEME_CONTENT && resolver.getType(uri)?.startsWith("image/") == true)
+            // Check and decode the same descriptor, without importing the file or persisting its grant.
+            ImageDecoder.createSource(Callable {
+                val file = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("Image unavailable")
+                if (file.length !in 1L..ShelfStore.MAX_IMAGE_BYTES) {
+                    file.close()
+                    throw IOException("Invalid image size")
+                }
+                file
+            })
+        }
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
             targetSize(info.size.width, info.size.height)?.let { size ->

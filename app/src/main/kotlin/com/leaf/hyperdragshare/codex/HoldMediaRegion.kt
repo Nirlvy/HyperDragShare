@@ -119,7 +119,11 @@ internal object HoldMediaRegion {
         )
     }
 
-    private fun hitsPlayer(hits: List<AccessibilityNodeSnapshot>): Boolean {
+    fun isImageFilename(value: String?): Boolean = imageFile.matches(value.orEmpty().trim())
+
+    fun isExcludedControl(node: AccessibilityNodeSnapshot): Boolean = node.isControl()
+
+    fun hitsPlayer(hits: List<AccessibilityNodeSnapshot>): Boolean {
         var surface = false
         var video = false
         for (node in hits) {

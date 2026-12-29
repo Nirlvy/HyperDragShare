@@ -60,6 +60,7 @@ internal object AccessibilityCandidateSelector {
         val candidate: AccessibilityCandidate?,
         val tryOcr: Boolean = false,
         val videoBlocked: Boolean = false,
+        val fileScan: FilenameScan? = null,
     ) {
         fun isImage(): Boolean =
             candidate != null && candidate.kind == AccessibilityCandidate.Kind.IMAGE_REGION

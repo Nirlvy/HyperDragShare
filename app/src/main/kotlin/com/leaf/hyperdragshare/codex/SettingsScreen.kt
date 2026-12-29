@@ -60,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +76,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -140,6 +147,7 @@ import me.zhanghai.android.appiconloader.AppIconLoader
 import java.util.LinkedHashSet
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private const val ORDER_LIST_INDEX_OFFSET = 1
 
@@ -494,9 +502,10 @@ private fun HomeActionsCard(
         if (owner == null) updateExpiry()
         else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { updateExpiry() }
     }
+    val holdTime = HoldDuration.label(settings.holdDurationMs)
     Card(modifier = Modifier.padding(horizontal = 12.dp).padding(top = 12.dp)) {
         BasicComponent(
-            title = "长按 2 秒",
+            title = "长按 $holdTime",
             startAction = { OptionIcon(ActionIcon.DRAG) },
             summary = holdInstructions(settings),
         )
@@ -550,9 +559,10 @@ private fun HomeActionsCard(
                     val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(it.time))
                     val duration = "${it.durationMs / 1000}.${it.durationMs % 1000 / 100}"
                     val final = history.lastOrNull { row -> row.number == it.number && it.number > 0 }
-                    val result = final?.outcome?.message ?: final?.step?.label ?: it.outcome.message
+                    val result = if (final != null && final.outcome == null) final.step.label
+                        else it.messageFor(final?.outcome ?: it.outcome)
                     "$time · ${duration} 秒\n$result"
-                } ?: "暂无记录。确认下方 Root 输入已收到触摸，再到其他应用按满 2 秒，松手后返回查看。",
+                } ?: "暂无记录。确认下方 Root 输入已收到触摸，再到其他应用按满 $holdTime，松手后返回查看。",
             )
             var previous by remember { mutableStateOf<LastAppExit?>(null) }
             LaunchedEffect(context) {
@@ -630,6 +640,40 @@ internal fun HoldLogPreferences(onExport: () -> Unit) {
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
     }
+}
+
+@Composable
+internal fun HoldDurationPreference(settings: DragShareSettings, persist: (DragShareSettings) -> Unit) {
+    var durationMs by remember(settings.holdDurationMs) { mutableLongStateOf(settings.holdDurationMs) }
+    val range = HoldDuration.MIN_MS / 1000f..HoldDuration.MAX_MS / 1000f
+    val steps = ((HoldDuration.MAX_MS - HoldDuration.MIN_MS) / HoldDuration.STEP_MS).toInt() - 1
+    val title = "长按时长"
+    val summary = "${HoldDuration.label(HoldDuration.MIN_MS)} 至 ${HoldDuration.label(HoldDuration.MAX_MS)}，" +
+        "默认 ${HoldDuration.label(HoldDuration.DEFAULT_MS)}"
+    val label = HoldDuration.label(durationMs)
+    fun milliseconds(seconds: Float) = HoldDuration.normalize((seconds * 1000).roundToLong())
+    fun save(ms: Long): Boolean {
+        if (ms == settings.holdDurationMs) return false
+        persist(copySettings(settings, holdDurationMs = ms))
+        return true
+    }
+    SliderPreference(
+        title = title,
+        summary = summary,
+        value = durationMs / 1000f,
+        valueText = label,
+        valueRange = range,
+        steps = steps,
+        onValueChange = { durationMs = milliseconds(it) },
+        onValueChangeFinished = { save(durationMs) },
+        // Miuix's accessibility action only calls onValueChange, without a drag-end event.
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = "$title，$summary"
+            stateDescription = label
+            progressBarRangeInfo = ProgressBarRangeInfo(durationMs / 1000f, range, steps)
+            setProgress { it.isFinite() && save(milliseconds(it)) }
+        },
+    )
 }
 
 @Composable
@@ -765,6 +809,7 @@ private fun SettingsPage(
             item(key = "content-title") { SmallTitle(text = "识别与分享") }
             item(key = "content-preferences") {
                 Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                    HoldDurationPreference(settings, persist)
                     ArrowPreference(
                         title = "按应用设置",
                         startAction = { OptionIcon(ActionIcon.APPS) },
@@ -2376,6 +2421,7 @@ private fun copySettings(
     compactMenu: Boolean = current.compactMenu,
     hapticFeedback: Boolean = current.hapticFeedback,
     appRules: String = current.appRules,
+    holdDurationMs: Long = current.holdDurationMs,
 ): DragShareSettings = DragShareSettings(
     colorMode,
     uiStyle,
@@ -2419,6 +2465,7 @@ private fun copySettings(
     hapticFeedback,
     appRules,
     customActions = current.customActions,
+    holdDurationMs = holdDurationMs,
 )
 
 @Suppress("DEPRECATION")

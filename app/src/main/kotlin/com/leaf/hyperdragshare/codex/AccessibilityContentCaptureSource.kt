@@ -70,8 +70,13 @@ internal class AccessibilityContentCaptureSource(
                     service.isAccessibilityCaptureEnabled() &&
                         inputReady()
 
-                override fun onPressStarted(gestureId: Long, downAt: Long) {
+                override fun onDown(gestureId: Long, downAt: Long): Long? {
+                    val settings = DragShareSettings.readLocal(service)
+                    val enabled = service.isAccessibilityCaptureEnabled(settings) && inputReady()
+                    diagnostic?.start(gestureId, enabled, settings.holdDurationMs, downAt)
+                    if (!enabled) return null
                     origin = HoldOrigin(gestureId, downAt, service.sceneGeneration)
+                    return settings.holdDurationMs
                 }
 
                 override fun onLongPress(gestureId: Long, stableX: Float, stableY: Float) {
@@ -113,7 +118,6 @@ internal class AccessibilityContentCaptureSource(
         }
         val after = gestureDetector.state()
         if (action == MotionEvent.ACTION_DOWN) {
-            diagnostic?.start(gestureDetector.currentGestureId(), after == LongPressGestureDetector.State.PENDING_LONG_PRESS)
             service.trace(
                 "gesture=" + gestureDetector.currentGestureId() +
                     " pending=" + (after == LongPressGestureDetector.State.PENDING_LONG_PRESS),
@@ -187,7 +191,7 @@ internal class AccessibilityContentCaptureSource(
                     if (gestureDetector.isCapturing(gestureId) && canSample(gestureId) &&
                         service.isAccessibilityCaptureEnabled()
                     ) {
-                        useCandidate(gestureId, stableX, stableY, candidate, selection.tryOcr)
+                        useCandidate(gestureId, stableX, stableY, candidate, selection.tryOcr, selection.fileScan)
                     } else {
                         fail(gestureId, if (!canSample(gestureId)) Outcome.UNSTABLE else Outcome.DISABLED)
                     }
@@ -212,6 +216,7 @@ internal class AccessibilityContentCaptureSource(
         stableY: Float,
         candidate: AccessibilityCandidate,
         tryOcr: Boolean,
+        fileScan: FilenameScan?,
     ) {
         if (candidate.kind == AccessibilityCandidate.Kind.TEXT) {
             service.trace("gesture=" + gestureId + " text captured")
@@ -219,6 +224,11 @@ internal class AccessibilityContentCaptureSource(
                 candidate.text,
                 candidate.sourcePackage,
                 candidate.bounds,
+                fileScan?.takeIf {
+                    val current = DragShareSettings.readLocal(service)
+                    FilenameScan.enabled(current, candidate.sourcePackage) &&
+                        !AccessibilityBlacklist.isBlocked(service, current, candidate.sourcePackage)
+                },
             )
             deliver(gestureId, content, stableX, stableY, false)
             return
@@ -271,6 +281,25 @@ internal class AccessibilityContentCaptureSource(
         )
     }
 
+    // The filename is already locked. A slow or unavailable crop never holds up the text menu.
+    private fun sampleFileTile(id: Long, scan: FilenameScan) {
+        val bounds = scan.bounds ?: return
+        screenshotter.capture(id, bounds, object : RegionCapture.Callback {
+            override fun onSuccess(gestureId: Long, bitmap: Bitmap?) {
+                if (bitmap == null) return
+                mainHandler.post {
+                    val held = origin
+                    if (id == gestureId && gestureDetector.isCapturing(id) &&
+                        held?.withinSampleWindow(id, service.sceneGeneration, SystemClock.uptimeMillis()) == true
+                    ) scan.offer(bitmap) else bitmap.recycle()
+                }
+            }
+
+            // Keep the text and offer the explicit photo picker instead.
+            override fun onFailure(gestureId: Long, error: Throwable?) = Unit
+        })
+    }
+
     private fun deliver(id: Long, content: CapturedContent?, x: Float, y: Float, tryOcr: Boolean) {
         if (content == null || !gestureDetector.isCapturing(id)) {
             content?.recycleIfOwned()
@@ -286,6 +315,7 @@ internal class AccessibilityContentCaptureSource(
             return
         }
         diagnostic?.mark(id, Outcome.HELD)
+        content.fileScan?.let { sampleFileTile(id, it) }
         service.trace("gesture=$id original content retained kind=${content.kind}")
         synchronized(gestureDetector) {
             if (gestureDetector.isCapturing(id)) PortalCardGuard.claim(cardOwner, id)
@@ -359,9 +389,14 @@ internal class AccessibilityContentCaptureSource(
             content?.recycleIfOwned()
             return
         }
+        // A short hold may reach the menu before the optional screenshot returns.
+        // Release the exclusive screenshot request now so the next press can sample.
+        if (content.fileScan?.bounds != null && !content.fileScan.hasCrop()) screenshotter.cancelAll()
         val trace = diagnostic?.traceFor(gestureId)
         trace?.note(when {
             content.isImage() -> HoldLog.Step.REGION_IMAGE
+            content.fileScan != null && FilenameScan.enabled(settings, content.sourcePackage) ->
+                if (content.fileScan.hasCrop()) HoldLog.Step.FILE_REGION else HoldLog.Step.FILE_PICK
             fromOcr -> HoldLog.Step.OCR_TEXT
             else -> HoldLog.Step.NODE_TEXT
         })
